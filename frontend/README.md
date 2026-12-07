@@ -17,6 +17,5 @@ Vue 3 + Vite + TypeScript + Vue Router (Hash) + Pinia + Element Plus。
 
 ## 与 legacy 并行
 
-- 旧入口：`/`（`static/index.html`）
-- 新入口：`/ui-next/`（Hash：`/ui-next/#/workbench`）
-- 本轮不切换默认入口（WP6/WP7 另批）
+- 旧回退入口：`/index.html`（`static/index.html`）
+- 生产现行默认入口：`/ui-next/`（2026-11-15 已切换 `UI_DEFAULT_ENTRY=ui-next`，`/` 自动跳转）

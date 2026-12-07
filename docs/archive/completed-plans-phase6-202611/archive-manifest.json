@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "id": "064",
+      "old_path": "docs/ACTIVE/064_FULLSTACK_OPTIMIZATION_MASTER_PLAN_20261119.md",
+      "new_path": "docs/archive/completed-plans-phase6-202611/064_FULLSTACK_OPTIMIZATION_MASTER_PLAN_20261119.md",
+      "successor": "docs/ACTIVE/065_DIFY_V6_ORDERS_QC_AND_MOBILE_UPGRADE_PLAN_20261123.md",
+      "sha256": "2e02ba595f999ebb6ffe1c190a8cbd63ef5c0e2d8ac2fd8276f691dda67aaa46"
+    },
+    {
+      "id": "066",
+      "old_path": "docs/ACTIVE/066_FULL_SYSTEM_QA_AND_DATA_ACCURACY_AUDIT_PLAN_20261126.md",
+      "new_path": "docs/archive/completed-plans-phase6-202611/066_FULL_SYSTEM_QA_AND_DATA_ACCURACY_AUDIT_PLAN_20261126.md",
+      "successor": "docs/ACTIVE/067_COMPREHENSIVE_SYSTEM_TEST_AND_HARDENING_PLAN_20261201.md",
+      "sha256": "dce37e2c3a3055a8123d01404372535cc38ce895b6d72b7efb538ea87d2f213f"
+    }
+  ]
+}

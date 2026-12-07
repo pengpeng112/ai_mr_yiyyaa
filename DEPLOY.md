@@ -50,26 +50,26 @@ bash med-audit-docker/docker_deploy.sh
 ```
 
 启动成功后访问：
-- 前端页面（默认 legacy）：`http://<服务器IP>:8000/` 与 `http://<服务器IP>:8000/index.html`
-- UI Next canary（并行，不改默认）：`http://<服务器IP>:8000/ui-next/`
+- 前端页面（生产默认 `ui-next`）：`http://<服务器IP>:8000/`（重定向至 `/ui-next/`）与 `http://<服务器IP>:8000/ui-next/`
+- 旧版页面回退入口：`http://<服务器IP>:8000/index.html`
 - API 文档：生产默认关闭；仅在受控运维环境设置 `ENABLE_API_DOCS=true` 后使用 `http://<服务器IP>:8000/docs`
 - 健康检查：`http://<服务器IP>:8000/api/health`
 
-### 默认入口开关 `UI_DEFAULT_ENTRY`（阶段发布）
+### 默认入口开关 `UI_DEFAULT_ENTRY`
 
-| 值 | 行为 | 使用阶段 |
+| 值 | 行为 | 当前状态 |
 | --- | --- | --- |
-| `legacy`（**默认**） | `/` 仍为旧界面；`/ui-next/` 并行 | 阶段 A canary |
-| `ui-next` | `/` **307** 到 `/ui-next/`；`/index.html` 仍可回旧界面 | 仅阶段 B 书面批准后 |
+| `ui-next`（**生产现行默认**，2026-11-15 已切换） | `/` 重定向到 `/ui-next/`；`/index.html` 仍可回旧界面 | 生产运行中 |
+| `legacy` | `/` 仍为旧界面；`/ui-next/` 并行 | 紧急回退开关 |
 
 在 `docker-compose.yml` / `.env` 中设置，例如：
 
 ```bash
-# 阶段 A（必须）
-UI_DEFAULT_ENTRY=legacy
+# 生产现行默认入口
+UI_DEFAULT_ENTRY=ui-next
 
-# 阶段 B（须单独书面批准，禁止与 A 连续无审批执行）
-# UI_DEFAULT_ENTRY=ui-next
+# 如需紧急回退至旧界面
+# UI_DEFAULT_ENTRY=legacy
 ```
 
 回滚优先：改回 `UI_DEFAULT_ENTRY=legacy` 并 `docker compose up -d`，无需删 `static/`。
@@ -98,7 +98,7 @@ PREARCHIVE_ADMIN_TOKEN=<见 /root/prearchive_keys.txt>
 PREARCHIVE_ADMIN_SIGNING_SECRET=<见 /root/prearchive_keys.txt>
 ```
 
-分层口径（勿混淆）：**sidecar 进程可达 ≠ 业务源就绪 ≠ 结果外发开启**。截至 2026-09-28 只读复核（058 D3）：`rule_registry=file`、`result_delivery=false`、业务 `sources` 全 disabled（生产预检链路空转，anchor=finished 与拍板的 paperless_rpa 过渡锚点不一致，属业务变更轨道待裁项）。
+分层口径（勿混淆）：**sidecar 进程可达 ≠ 业务源就绪 ≠ 结果外发开启**。2026-11-21 WP-10 已获批启用影子预检（`service.anchor_mode=discharge`、JHEMR `177` 只读源 + `rule_registry=db`、`result_delivery=false` 保持关闭，仅向 `MED_PREARCHIVE_*` 写影子结果供病案室核查；详见 [123 预检影子激活 Runbook](docs/reference/123_PREARCHIVE_SHADOW_AND_PAPERLESS_PUSH_RUNBOOK_20261119.md)）。
 
 回滚口径：只重建/回滚 `med-audit` 时**不动 `med-prearchive`**；需要回滚 sidecar 时单独 `docker-compose up -d med-prearchive`。sidecar 数据库表（`MED_PREARCHIVE_*` 18 表）DDL 由部署包显式执行，不随主服务 `init_db()` 自动迁移。
 
@@ -334,22 +334,20 @@ docker exec -it med-audit python -c "from app.database import test_app_db_connec
 
 > Oracle 模式下表名带 `MED_` 前缀（如 `MED_PUSH_LOGS`），迁移逻辑同样自动执行。
 
-### 9.3 Dify 提示词部署
+### 9.3 Dify 工作流编译与部署
 
-升级需同步更新 Dify Workflow 中的两段提示词：
+当前 7 类临床一致性核查工作流由模块化源码与单一事实源 `app/services/qc_audit_catalog.json` 确定性编译生成（不再手工复制旧 `v2_*.md` 提示词）：
 
-| 文件 | 用途 | 部署位置 |
-|------|------|----------|
-| `prompts/v2_consistency_audit.md` | 质控分析规则（精简版） | Dify Workflow — 分析提示词节点 |
-| `prompts/v2_json_output_schema.md` | JSON 输出格式约束（精简版） | Dify Workflow — 输出格式提示词节点 |
+| 资产 | 路径 | 说明 |
+|------|------|------|
+| 编译源码与目录 | `prompts/dify/consistency/**` + `app/services/qc_audit_catalog.json` | 修改提示词、维度或高危规则的唯一入口 |
+| 编译产物（导入 Dify） | `prompts/一致性核查正式版V6.yml` | 由 `python scripts/dify/build_consistency_workflow.py` 生成（禁手改） |
+| 历史回滚基线 | `prompts/一致性核查正式版V5.yml` | 旧版原字节归档 |
 
 **部署步骤**：
-1. 登录 Dify 控制台
-2. 打开对应的 Workflow
-3. 将 `v2_consistency_audit.md` 内容替换到分析提示词节点
-4. 将 `v2_json_output_schema.md` 内容替换到输出格式提示词节点
-5. 发布 Workflow 新版本
-6. 验证：手动推送一条记录，确认返回 JSON 包含 `alert_level`、`closure_hours`、`push_strategy`、`outcome_bucket`、`overall_qc_summary` 字段
+1. 修改源码后运行 `python scripts/dify/build_consistency_workflow.py` 与 `python scripts/dify/verify_consistency_workflow.py`；
+2. 在 Dify 控制台以「新建应用 / 导入 DSL」导入 `prompts/一致性核查正式版V6.yml` 并先做影子验证（保留旧应用秒级回滚）；
+3. 确认全部 End 节点双键输出 `hcjg`/`aa` 且返回 JSON 包含四色预警与 `_meta` 后，再切换 API Key。
 
 ### 9.4 升级验证
 
@@ -406,7 +404,7 @@ print('✅ Oracle 数据库字段迁移正常')
 ### 10.1 Windows 端（打包 + 哈希）
 
 ```bat
-cd /d D:\Users\Administrator\Desktop\AI应用\trae\ai_mr_yiyyaa\.claude\worktrees\youthful-hermann\backend0401
+cd /d <项目根目录，例如 F:\python\前后端代码\ai_mrzk>
 docker_build.bat
 
 REM 记录 tar 包哈希（用于服务器核对，避免误用旧包）

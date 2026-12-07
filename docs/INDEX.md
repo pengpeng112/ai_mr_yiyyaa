@@ -18,9 +18,7 @@
 | :--- | :--- | :--- |
 | **高危定向 AI 复跑闭环与无厂商 JHEMR「病历完成」提醒实施总计划（最新立项）** | [068 高危复跑闭环与无厂商 JHEMR 提醒计划](ACTIVE/068_HIGH_RISK_RECHECK_CLOSURE_AND_VENDORLESS_JHEMR_REMINDER_PLAN_20261202.md) | 2026-12-02 新建：**路线 A（177 `FILEVERIFY` 4 条既有规则 `20260922AIQC01~04` 未写备查）+ 嘉和厂商倒闭后零客户端改造方案（177 独立投影表 + `FILEVERIFY` 可切非强制/强制）+ 高危定向 AI 复跑才结案 4 包 2~2.5h 提示词（`开发起步包/prompts-068/`），回执落 `review/068-wp01~04/`** |
 | **系统全面架构/界面体检与 6 包 2h+ 深度测试总计划（在研测试总纲）** | [067 全面架构体检与深度测试总计划](ACTIVE/067_COMPREHENSIVE_SYSTEM_TEST_AND_HARDENING_PLAN_20261201.md) | 2026-12-01 新建：**Antigravity × Codex（`gpt-6.2-sol`）双 AI 互查体检 + 近 4 天生产 `V6.2`/`066R2` 实测诊断 + 6 个 2~2.5h 防呆测试包（`开发起步包/prompts-067/PROMPT-00` + `TEST-WP01~WP06`，覆盖 334/334 路由 + 29 页 + H5 + 110 例生产复抽），回执落 `review/067-test-wp01~06/`** |
-| **全系统功能测试、质控数据抽查与三影子验收（已完成整改 `066R/066R2`）** | [066 全系统测试与数据抽查总计划](ACTIVE/066_FULL_SYSTEM_QA_AND_DATA_ACCURACY_AUDIT_PLAN_20261126.md) | 2026-11-26 新建、11-27 整改上线：4 包 QA 抽查完成并经 `066R`（`096ad4382632`）/ `066R2`（`ef4e5f4846c6`）+ Dify `V6.2` 生产上线，后续深化测试承接至 `067` |
-| **Dify V6、第 7 类医嘱质控与手机端全面升级（已全量切流上线）** | [065 Dify V6 与手机端升级计划](ACTIVE/065_DIFY_V6_ORDERS_QC_AND_MOBILE_UPGRADE_PLAN_20261123.md) | 2026-11-26 更新：**WP-01~WP-05R + WP-06 S2/S3/S4 与 5 节点 Dify V6.1 并发切流已完成（`med-audit:065-20261126` `1317f6e59cbe`），第 7 类医嘱带企微抑制护栏进入每日 09:00 影子观察** |
-| **全栈性能优化、业务重构与 UI/UX 全面升级（已全量上线验收）** | [064 全栈整改总计划](ACTIVE/064_FULLSTACK_OPTIMIZATION_MASTER_PLAN_20261119.md) | 2026-11-24 更新：**全量上线并完成 3 日只读观察验收（`PASS WITH FOLLOW-UPS`，见 `review/064-wp10/RELEASE_REPORT.md`）；遗留优化项已承接纳入 `065` 计划** |
+| **Dify V6、第 7 类医嘱质控与手机端全面升级（已全量切流上线）** | [065 Dify V6 与手机端升级计划](ACTIVE/065_DIFY_V6_ORDERS_QC_AND_MOBILE_UPGRADE_PLAN_20261123.md) | 2026-11-26 更新：**WP-01~WP-05R + WP-06 S2/S3/S4 与 5 节点 Dify V6.1 并发切流已完成（`med-audit:065-20261126` `1317f6e59cbe`），第 7 类医嘱带企微抑制护栏进入每日 09:00 影子观察**（已完结的 `064`/`066` 与 `prompts-064/065/066` 见归档） |
 | **独立工作区总交接与 JHEMR 接口地图（新会话首选）** | [063 总交接与 JHEMR 接口地图](ACTIVE/063_PROJECT_HANDOVER_AND_JHEMR_INTEGRATION_MAP_20261119.md) | 生产镜像 `9807a3e4c98f`、全院 2,383 用户/640 科室、177 锁定 9 开关与七大对接轨道全景；仅作交接事实，不构成授权 |
 | **系统历史升级需求与架构演进总览** | [124 系统历史升级演进总览](reference/124_SYSTEM_EVOLUTION_HISTORY.md) | 2026-04 ~ 2026-11 六阶段编年史与历史资产索引；快速了解系统如何演进至当前形态 |
 | **病历时效质控上线收尾与危急值契约** | [062 时效执行指针](ACTIVE/062_TIMELINESS_QC_EXECUTION_POINTER_20261110.md)、[121 危急值契约](reference/121_CRITICAL_VALUE_WEBHOOK_AND_JHEMR_INTEGRATION_CONTRACT_20261114.md)、[122 企微代理规范](reference/122_MOBILE_TIMELINESS_WECOM_PROXY_ONBOARDING_20261117.md) | 线上影子运行且写闸全关；D8（`CHIEF_FIRST_ROUND` 禁锁）有效；企微联调见 `开发起步包/PROMPT-20261117_*` |
@@ -29,7 +27,7 @@
 | **查找程序和 SQL，保存任务产物** | [00 协作规则 §3](../开发起步包/00_AI协作规则.md#3-资产落位规则散文件治理) | `scripts/` 放运维程序，`docs/sql/` 放独立查询，`scripts/sql/` 放新变更 SQL，`prearchive_service/sql/` 放预检服务专用 SQL。临时任务与证据见 00 §3.2 |
 | **功能基线、数据/Dify 契约与门禁锚** | [101 功能基线](reference/101_FEATURE_BASELINE.md)、[102 数据与 Dify 契约](reference/102_DATA_AND_DIFY_CONTRACTS.md)、[103 中继契约](reference/103_RELAY_AND_MOBILE_CONTRACT.md)、[med-audit-codex](skills/med-audit-codex.md)、109–115 | 门禁锚唯一机器源为 `reference/gate_anchors.json`；正式门禁见 `.agents/skills/med-audit-gates/SKILL.md` |
 | **高危降噪红线、历史整改与人工待裁定项** | [024 高危整改交接](ACTIVE/024_HIGH_RISK_SEVERITY_REMEDIATION_HANDOVER_20260817.md)、[025 121 复核](ACTIVE/025_SPLIT_QC_AND_121_EXCEL_INDEPENDENT_REVIEW_HANDOVER_20260817.md)、[061 未闭环复核清单](ACTIVE/061_CURRENT_MD_MANUAL_REVIEW_AND_UNFINISHED_WORK_20261006.md) | 保留历史高危不授权清单与临床边界；专项整改遵循 `.agents/skills/med-audit-history-remediation` |
-| **架构、部署、风格与归档地图** | [ARCHITECTURE](../ARCHITECTURE.md)、[DEPLOY](../DEPLOY.md)、[CODE_STYLE](../CODE_STYLE.md)、[归档总说明](archive/README.md) | 根目录说明登记为 `900`–`906`；已完成历史计划分阶段原字节封存于 `archive/` |
+| **部署与归档地图** | [DEPLOY](../DEPLOY.md)、[归档总说明](archive/README.md) | 根目录说明登记为 `901`–`906`（原过时 `ARCHITECTURE.md`/`CODE_STYLE.md` 已清理）；已完成历史计划分阶段原字节封存于 `archive/` |
 
 ## 现役计划、交接与参考资料
 
@@ -37,9 +35,7 @@
 | --- | --- | --- | --- |
 | 068 | `ACTIVE/068_HIGH_RISK_RECHECK_CLOSURE_AND_VENDORLESS_JHEMR_REMINDER_PLAN_20261202.md` | **现役最新（4 包 2~2.5h 开发提示词就绪，待外派 AI 顺序执行；路线 A 4 规则未写入备查）** | 路线 A `177` `FILEVERIFY` 4 条既有规则台账与 `TIP_TYPE` 切换手册、嘉和倒闭后 177 投影表 + `FILEVERIFY` 无厂商提醒方案（附 `JHMR_PAD_DEV_EVENT` 备选）、高危定向 AI 复跑才结案架构与 `开发起步包/prompts-068/` 四包提示词。 |
 | 067 | `ACTIVE/067_COMPREHENSIVE_SYSTEM_TEST_AND_HARDENING_PLAN_20261201.md` | **现役（6 包 2~2.5h 深度测试计划就绪，待执行 AI 产回执）** | Antigravity × Codex（`gpt-6.2-sol`）双 AI 互查五大维度评估报告、近 4 日生产 `V6.2`/`066R2` 实证体检及 334 接口 + 29 页 + H5 + 110 例生产复抽防呆测试总计划，配套 `开发起步包/prompts-067/`。 |
-| 066 | `ACTIVE/066_FULL_SYSTEM_QA_AND_DATA_ACCURACY_AUDIT_PLAN_20261126.md` | **已完成 QA 复核并落地 `066R`/`066R2` 整改上线** | 全系统功能测试（PC 22 页 + 企微 H5 四 Tab + 全仓门禁）、6 类 AI V6.1 60 例准确性抽查与三大影子模式 55 例跨库核验总计划，配套 `开发起步包/prompts-066/` 与 `review/066-qa-summary/MASTER_AUDIT_20261127.md`。 |
-| 065 | `ACTIVE/065_DIFY_V6_ORDERS_QC_AND_MOBILE_UPGRADE_PLAN_20261123.md` | **已切流上线（第 7 类进入 3~7 天每日影子观察）** | Dify V6.1 5 节点并发升级、第 7 类医嘱关联质控、PC/手机端展示人性化、时效超长超时根治与手机端 AI 质控总计划，配套 `开发起步包/prompts-065/`。 |
-| 064 | `ACTIVE/064_FULLSTACK_OPTIMIZATION_MASTER_PLAN_20261119.md` | **已全量上线并完成 3 日验收（2026-11-24 `PASS WITH FOLLOW-UPS`）** | 全栈性能优化、业务重构与 UI/UX 全面升级总计划（D1–D6 拍板 + 16 项勘误），配套 `开发起步包/prompts-064/` 与 `review/064-wp10/RELEASE_REPORT.md`。 |
+| 065 | `ACTIVE/065_DIFY_V6_ORDERS_QC_AND_MOBILE_UPGRADE_PLAN_20261123.md` | **已切流上线（第 7 类进入 3~7 天每日影子观察）** | Dify V6.1 5 节点并发升级、第 7 类医嘱关联质控、PC/手机端展示人性化、时效超长超时根治与手机端 AI 质控总计划（已完成外派提示词归档于 `archive/prompts-202611-064-066/prompts-065/`）。 |
 | 063 | `ACTIVE/063_PROJECT_HANDOVER_AND_JHEMR_INTEGRATION_MAP_20261119.md` | **现役总交接（新会话首选）** | 独立工作区总交接与 JHEMR/HIS 七大对接轨道全景地图、生产快照（镜像 `9807a3e4c98f`）与待办路线图。 |
 | 062 | `ACTIVE/062_TIMELINESS_QC_EXECUTION_POINTER_20261110.md` | 现役（生产影子运行中，写回/上线收尾待批） | 病历时效质控专项执行指针，区分本地实现与生产验收顺序，D8 禁锁保留。 |
 | 061 | `ACTIVE/061_CURRENT_MD_MANUAL_REVIEW_AND_UNFINISHED_WORK_20261006.md` | 现役参考（2026-10-08 本地补修完成，少量人工项保留） | 历史非归档 Markdown 复核与未关闭人工裁定清单（AUD-A4、通知策略、现场验收等，见 §十）。 |
@@ -52,9 +48,7 @@
 | 102 | `reference/102_DATA_AND_DIFY_CONTRACTS.md` | 现役契约 | 数据源字段、维度、Dify 输入输出与 `extra_json` 契约。 |
 | 103 | `reference/103_RELAY_AND_MOBILE_CONTRACT.md` | 现役契约 | 告警中继、H5、token、反馈与路由约定。 |
 | 104 | `reference/104_PORT_AND_ROUTE_MAPPING.md` | 现役参考（部署变动后复核） | 网络端口与代理映射说明。 |
-| 105 | `skills/med-audit-codex.md` | 现役防回归卡 | 推送、日志、调度、Oracle、Dify 与 prearchive 不可回退约束参考。 |
-| 107 | `../prompts/v2_consistency_audit.md` | 参考，待 Dify 复核 | 旧病程/护理工作流人工维护 Prompt 资产。 |
-| 108 | `../prompts/v2_json_output_schema.md` | 参考，待 Dify 复核 | 旧病程/护理工作流 JSON 输出结构 Prompt 资产。 |
+| 105 | `skills/med-audit-codex.md` | 待随 `AGENTS.md` 替换后清理 | 推送、日志、调度、Oracle、Dify 与 prearchive 防回归卡（原 107/108 `prompts/v2_*.md` 已清理）。 |
 | 109 | `reference/109_DIFY_PROMPT_FINAL_IMPLEMENTATION_PLAN.md` | 现役（后端已落地，待 Dify 灰度） | 六类 Dify 提示词统一实施入口与高危硬门槛口径。 |
 | 110 | `reference/110_DIFY_PROMPT_ADMISSION_VS_FIRST_PROGRESS.md` | 现役提示词契约 | 入院记录 vs 首次病程两节点完整提示词。 |
 | 111 | `reference/111_DIFY_PROMPT_DISCHARGE_VS_FIRST_PROGRESS.md` | 现役提示词契约 | 首次病程 vs 出院记录两节点完整提示词（保持生产 code `discharge_vs_frontpage`）。 |
@@ -62,7 +56,6 @@
 | 113 | `reference/113_DIFY_PROMPT_PROGRESS_VS_NURSING.md` | 现役提示词契约 | 病程 vs 护理两节点完整提示词（固定 6 维度）。 |
 | 114 | `reference/114_DIFY_PROMPT_JYJC_VS_BCNURSING.md` | 现役提示词契约 | 检验检查 vs 病程/护理两节点完整提示词。 |
 | 115 | `reference/115_DIFY_PROMPT_SYSSVSSCBC.md` | 现役提示词契约 | 首页手术 vs 术后首次病程两节点完整提示词（固定 4 维度）。 |
-| 116 | `reference/116_SYSTEM_FUNCTION_UI_PUSH_REVIEW_20260714.md` | 历史参考 | 2026-07 系统功能、UI、推送与安全独立复核基线报告。 |
 | 117 | `reference/wp0_frontend_baseline_fixtures/README.md` | 现役基线夹具 | UI-Next WP0 基线矩阵、角色菜单与脱敏 API fixture。 |
 | 118 | `remediation/MOCK-20260813_需要修改回去的说明.md` | 现役参考（代码 13 处引用） | 历史演示 MOCK 热更回退说明清单。 |
 | 119 | `reference/119_MULTI_AI_COLLABORATION_GUIDE.md` | 现役指南（2026-12-02 更新） | Codex、ZCode、Antigravity 共用规则入口，含其他客户端的启动指令、交接模板与程序、SQL、临时文件落位。 |
@@ -138,7 +131,9 @@
 | 058 | `archive/completed-plans-phase3-prearchive-202609/058_057_EXECUTION_DELIVERY_REPORT_20260925.md` | 已归档（2026-11-21） | Phase 3 057 执行交付报告。 |
 | 059 | `archive/completed-plans-phase4-audit-202610/059_SYSTEM_REQUIREMENTS_DRIFT_AUDIT_AND_IMPROVEMENT_PLAN_20261002.md` | 已归档（2026-11-21） | Phase 4 56 REQ/24 CON 偏差核查与组装层整改（承接 `061`）。 |
 | 060 | `archive/completed-plans-phase4-audit-202610/060_POST_IMPROVEMENT_FRONTEND_BACKEND_AND_QC_ACCURACY_TEST_PLAN_20261002.md` | 已归档（2026-11-21） | Phase 4 79 场景与 64 条准确性挑战测试计划（承接 `061`）。 |
-| 106 | `archive/retired-skills-20261121/med-audit-refactor-workflow.md` | 已退役归档（2026-11-21） | 早期改造流程卡，已被 `AGENTS.md` + `120` + `.agents/skills/med-audit-gates` 取代。 |
+| 064 | `archive/completed-plans-phase6-202611/064_FULLSTACK_OPTIMIZATION_MASTER_PLAN_20261119.md` | 已归档（2026-12-07） | Phase 6 全栈性能优化与 UI/UX 全面升级总计划（2026-11-24 完成 3 日观察验收，承接 `065`）。 |
+| 066 | `archive/completed-plans-phase6-202611/066_FULL_SYSTEM_QA_AND_DATA_ACCURACY_AUDIT_PLAN_20261126.md` | 已归档（2026-12-07） | Phase 6 全系统功能测试与三影子抽查总计划（完成 `066R`/`066R2` 整改上线，承接 `067`）。 |
+| 106 | `archive/retired-skills-20261121/med-audit-refactor-workflow.md` | 已退役归档（2026-11-21） | 早期改造流程卡，已被 `AGENTS.md` + `.agents/skills/med-audit-gates` 取代。 |
 
 ## 历史功能状态摘要（2026-09~10 快照，最新生产现状见 063）
 
@@ -165,11 +160,9 @@
 | 007 | `archive/2026-06-ui/20260624/浏览器回归复核执行计划.md` | 已归档（2026-08-24） | 旧版 UI 浏览器复核计划。 |
 | 008 | `archive/2026-06-ui/20260624/质控结果准确性抽检执行计划.md` | 已归档（2026-08-24） | Dify 临床抽检模板。 |
 | 009 | `archive/2026-06-ui/20260624/质控问题分析与改进方案.md` | 已归档（2026-08-24） | 早期空输出与文本质量改进方案。 |
-| 900 | `../ARCHITECTURE.md` | 现役 | 架构、模块与数据流参考。 |
-| 901 | `../README_CN.md` | 现役（2026-11-21 更新） | 项目总入口与常用命令。 |
-| 902 | `../DEPLOY.md` | 现役 | Docker 部署、升级与回滚手册。 |
-| 903 | `../CODE_STYLE.md` | 现役 | 代码风格与文件组织规范。 |
-| 904 | `../AGENTS.md` | 现役（2026-11-21 重构） | AI 最高宪章、授权红线、三级验证与防回归守则。 |
+| 901 | `../README_CN.md` | 现役（2026-12-07 更新） | 项目总入口与常用命令。 |
+| 902 | `../DEPLOY.md` | 现役（2026-12-07 更新） | Docker 部署、升级与回滚手册。 |
+| 904 | `../AGENTS.md` | 现役（待消融后审定替换） | AI 最高宪章、授权红线、三级验证与防回归守则。 |
 | 905 | `../CLAUDE.md` | 现役短指针（2026-11-21 瘦身） | Claude Code 轻量入口，指向 `AGENTS.md` / `063` / `120`。 |
 | 906 | `../static/templates/README.md` | 现役参考 | 静态模板异步加载约定与页面清单。 |
 
@@ -198,8 +191,10 @@
 | Phase 3 预检/规则中心/治理（026–058） | `archive/completed-plans-phase3-prearchive-202609/` | 28 份原字节计划/报告 + `archive-manifest.json`。 |
 | 2026-10-02 首批专项归档（045/048/050/057） | `archive/completed-plans-20261002/` | 4 份原字节计划 + `archive-manifest.json`（承接链已同步）。 |
 | Phase 4 偏差核查与测试（059–060） | `archive/completed-plans-phase4-audit-202610/` | 2 份原字节计划 + `archive-manifest.json`。 |
+| Phase 6 全栈重构与 QA 验收（064/066） | `archive/completed-plans-phase6-202611/` | 2 份原字节计划 + `archive-manifest.json`。 |
 | 历史 PROMPT 归档 | `archive/governance-20260925/prompts/` | 2026-09-28 归档的 16 份一次性执行 PROMPT 原文。 |
 | 2026-10 ~ 11 历史 PROMPT | `archive/prompts-202610-202611/` | `PROMPT-20261003` 与两份 `PROMPT-20261112` 原文。 |
+| 2026-11 已完结分包 PROMPT（064/065/066） | `archive/prompts-202611-064-066/` | 已上线验收的 `prompts-064`（12）、`prompts-065`（8）、`prompts-066`（5）共 25 份原文。 |
 | 变更台账封卷（2026-06 ~ 10） | `archive/changelog-202606-202610/` | 原 `01_统一修改记录.md` 2026-06~10 完整历史 165 行封卷。 |
 | 任务板历史快照 | `archive/taskboard-202610-202611/` | 截至 2026-11-21 的完整 `02_协作任务板.md` 历史快照。 |
 | 任务板近期历史 | `archive/taskboard-20261202/` | 2026-12-02 移出的 21 条完成记录，保留原行及当时的现场摘要。 |

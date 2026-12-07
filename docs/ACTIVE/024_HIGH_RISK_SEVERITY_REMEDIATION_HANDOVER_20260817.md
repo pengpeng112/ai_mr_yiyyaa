@@ -202,7 +202,7 @@
 
 - `docs/remediation/contract_elevation_dryrun_20260817.json` / `contract_elevation_apply_20260817.json`（第一轮）
 - `docs/remediation/semantic_downgrade_apply_20260817.json`（第二轮）/ `semantic_downgrade_apply2_20260817.json`（第三轮）
-- `docs/remediation/STAGE1_REPORT.md`、`stage1_5_shadow_results.json`（8/13 历史高危复核背景）
+- `docs/remediation/stage1_5_shadow_results.json`（8/13 历史高危复核背景）
 - `docs/3一致性核查正式版-质控门禁影子V2.yml`（2026-08-19 唯一保留的影子导入资产）
 - 外部复核文档原文：用户 19:57 提供的《多源病历一致性质控 YML 与实际输出复核整改交接说明》（未落盘，关键论断已转录于本文 §3）
 - 关键代码位置：`app/services/dify_schema_parser.py`（`_qualified_high_risk_issue`/`_downgrade_unqualified_high_risk`/`_post_process_result`）、`app/services/result_contract_validator.py`、`app/services/high_risk_semantic_shadow.py`

@@ -2,7 +2,7 @@
 
 > 归属：064 总计划 WP-07。**本 Runbook 只是操作手册——生产配置修改、规则入库、
 > 容器重启全部放到 WP-10，由用户逐项批准后执行；本文档不构成任何执行授权。**
-> 关联：`docs/ACTIVE/064_FULLSTACK_OPTIMIZATION_MASTER_PLAN_20261119.md`、
+> 关联：`docs/archive/completed-plans-phase6-202611/064_FULLSTACK_OPTIMIZATION_MASTER_PLAN_20261119.md`、
 > `docs/ACTIVE/063_PROJECT_HANDOVER_AND_JHEMR_INTEGRATION_MAP_20261119.md`、
 > `prearchive_service/README.md` §11、AGENTS.md「Prearchive Service」节。
 

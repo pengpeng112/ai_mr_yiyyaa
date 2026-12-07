@@ -40,7 +40,7 @@ description: 安全核查 Med-Audit 历史高危质控结果，并通过脱敏�
 - `docs/ACTIVE/024_HIGH_RISK_SEVERITY_REMEDIATION_HANDOVER_20260817.md`、`docs/ACTIVE/025_SPLIT_QC_AND_121_EXCEL_INDEPENDENT_REVIEW_HANDOVER_20260817.md` 及 `docs/ACTIVE/063_PROJECT_HANDOVER_AND_JHEMR_INTEGRATION_MAP_20261119.md`（历史高危红线、121 核查复核与生产现状，避免无边界扫描）
 - 本技能的 [数据库整改契约](references/database-remediation-contract.md)
 - 本技能的 [服务器与数据库操作手册](references/connection-runbook.md)
-- 进入高危逐条复核前，必须阅读 [六类提示词路由与判定规则](references/prompt-routing-and-adjudication.md)，并按记录的 `audit_type_code` 只加载对应的技能内提示词快照。
+- 进入高危逐条复核前，必须阅读 [六类提示词路由与判定规则](references/prompt-routing-and-adjudication.md)，并按记录的 `audit_type_code` 只加载对应的唯一契约文件（`docs/reference/110–115`）。
 
 ## 2. 固定执行阶段与停止点
 
@@ -85,7 +85,7 @@ description: 安全核查 Med-Audit 历史高危质控结果，并通过脱敏�
    3. 否则 `medical_evidence_json` / `nursing_evidence_json`（legacy 或已修复落库时）；
    4. **禁止**把完整 `response_json`/`mr_text` 打进外部包。
 4. 生成外部复核包，仅包含：`review_token`、质控类型、维度编码、当前等级、置信度、已脱敏且足以判断该维度的最小双方证据片段、高危硬门槛布尔项、`safety_category`（若有）、解析状态、`formally_qualified`（本地重算）。不得只给脱离语境的模型摘要；若脱敏后证据不足以判断，则转内网人工复核。
-5. 外部 AI 的系统指令必须附带对应类型的完整技能内提示词快照，不得只附统一高危五条件，也不得把六类提示词混在一个病例上下文中。
+5. 外部 AI 的系统指令必须附带对应类型的完整提示词契约（`docs/reference/110–115`），不得只附统一高危五条件，也不得把六类提示词混在一个病例上下文中。
 6. 证据摘要仍可能构成健康信息；使用既有脱敏器并进行人工抽检。无法可靠脱敏的记录禁止外发，改为内网人工复核。
 7. 对文件计算 SHA-256，记录生成时间、查询条件、行数、脱敏版本和所用提示词文件 SHA-256。
 

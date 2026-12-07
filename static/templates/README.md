@@ -2,7 +2,7 @@
 
 本目录存放从 `static/index.html` 拆出的 Vue 模板片段。应用启动时，`static/scripts/app.js` 会在 Vue `mount` 前读取 `data-template-src` 占位并替换为对应 HTML 内容。
 
-> **并行入口（017）**：新模块化前端源码在仓库 `frontend/`，构建产物为 `static/ui-next/`，访问路径 `/ui-next/`（Hash Router）。本目录与 `static/index.html` 仍为 **legacy 默认入口**，在 WP7 退役前禁止删除。
+> **并行入口**：新模块化前端源码在仓库 `frontend/`，构建产物为 `static/ui-next/`，生产已于 2026-11-15 切换 `UI_DEFAULT_ENTRY=ui-next`。本目录与 `static/index.html` 保留作 `/index.html` 回退入口，在正式退役前禁止删除。
 
 ## 目录
 

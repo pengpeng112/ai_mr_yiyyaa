@@ -4,31 +4,20 @@
 
 按数据库中的 `audit_type_code` 精确选择提示词，禁止模糊匹配或按中文名称猜测：
 
-| audit_type_code | 临床语义 | 技能内完整提示词 |
+| audit_type_code | 临床语义 | 唯一提示词契约路径（不再在技能内复制副本） |
 | --- | --- | --- |
-| `admission_vs_first_progress` | 入院记录 vs 首次病程记录 | `prompts/admission_vs_first_progress.md` |
-| `discharge_vs_frontpage` | 首次病程记录 vs 出院记录 | `prompts/discharge_vs_frontpage.md` |
-| `surgery_chain` | 术前/手术/术后首次病程连贯性 | `prompts/surgery_chain.md` |
-| `progress_vs_nursing` | 病程记录 vs 护理记录 | `prompts/progress_vs_nursing.md` |
-| `jyjc_vs_bcnursing` | 检验检查 vs 病程/护理 | `prompts/jyjc_vs_bcnursing.md` |
-| `syssvsscbc` | 病案首页手术/诊断 vs 术后首次病程 | `prompts/syssvsscbc.md` |
+| `admission_vs_first_progress` | 入院记录 vs 首次病程记录 | `docs/reference/110_DIFY_PROMPT_ADMISSION_VS_FIRST_PROGRESS.md` |
+| `discharge_vs_frontpage` | 首次病程记录 vs 出院记录 | `docs/reference/111_DIFY_PROMPT_DISCHARGE_VS_FIRST_PROGRESS.md` |
+| `surgery_chain` | 术前/手术/术后首次病程连贯性 | `docs/reference/112_DIFY_PROMPT_SURGERY_CHAIN.md` |
+| `progress_vs_nursing` | 病程记录 vs 护理记录 | `docs/reference/113_DIFY_PROMPT_PROGRESS_VS_NURSING.md` |
+| `jyjc_vs_bcnursing` | 检验检查 vs 病程/护理 | `docs/reference/114_DIFY_PROMPT_JYJC_VS_BCNURSING.md` |
+| `syssvsscbc` | 病案首页手术/诊断 vs 术后首次病程 | `docs/reference/115_DIFY_PROMPT_SYSSVSSCBC.md` |
 
 `discharge_vs_frontpage` 是生产兼容 code，虽然临床语义是“首次病程 vs 出院记录”，不得重命名为 `discharge_vs_first_progress`。
 
-## 2. 快照来源与完整性
+## 2. 唯一事实源与哈希记录
 
-快照日期：2026-07-16。来源为仓库现役 `docs/reference/110–115`，复制时内容哈希一致：
-
-| 文件 | SHA-256 |
-| --- | --- |
-| `admission_vs_first_progress.md` | `36B0AA80EED38EF85E693F1F773DFA6CE264BEA4573CE9A87004639D0CDB63D2` |
-| `discharge_vs_frontpage.md` | `3E7E357070894B20215201E5F01430013749DCC6D23F507B46AD6843AD3BD633` |
-| `surgery_chain.md` | `88289A6AEC7A93448B155F9890D5E6B25C42E73DD62655C033D338C5DE900075` |
-| `progress_vs_nursing.md` | `A6093CAC4109228EAFE9D6BA78F2511CBF52F631443AEC42FC7A9B7E889A05D1` |
-| `jyjc_vs_bcnursing.md` | `812BCCB27D3F57F59EC388DA463416641367A420595996B72CAFB7B8B4596032` |
-| `syssvsscbc.md` | `69D5ADB40B854F895243F3053DE649415C2168B6FA4635623A1C04F26C465023` |
-
-若源文档发生变化，技能快照不会自动变化。执行者必须比较哈希；不一致时停止并提交“是否同步新版本”的确认，不得自行合并临床规则。
+已移除原技能目录内 6 份重复/失步副本，统一直接读取仓库唯一源 `docs/reference/110–115`（现役 Dify V6 编译源码见 `prompts/dify/consistency/prompts/*.md`）。执行复核包生成时，实时计算所读取 `docs/reference/110–115` 文件的 SHA-256 并写入复核包元数据。
 
 ## 3. 单条高危复核顺序
 

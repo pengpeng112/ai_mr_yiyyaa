@@ -16,8 +16,7 @@ NAV_FILES = (
     "开发起步包/02_协作任务板.md", "docs/reference/119_MULTI_AI_COLLABORATION_GUIDE.md",
 )
 ALLOWED_ROOT_MD = frozenset({
-    "AGENTS.md", "CLAUDE.md", "README_CN.md", "README.md",
-    "ARCHITECTURE.md", "DEPLOY.md", "CODE_STYLE.md",
+    "AGENTS.md", "CLAUDE.md", "README_CN.md", "README.md", "DEPLOY.md",
 })
 ALLOWED_DOCS_TOP_MD = frozenset({"INDEX.md", "README.md"})
 SCRIPT_SUFFIXES = frozenset({".py", ".ps1", ".sh", ".bat", ".cmd", ".sql"})

@@ -3,10 +3,10 @@
 ## 1. 系统简介
 
 Python 3.11 + FastAPI + Vue 3（UI-Next）全栈病历质控平台，涵盖四大业务板块：
-- **AI 语义内涵质控**：从 Oracle / Vastbase(EMR) 抽取多源病历数据，经 Dify Workflow 做 6 类临床一致性审计、四色预警（`red / yellow / blue / gray`）与企业微信高危告警闭环。
+- **AI 语义内涵质控**：从 Oracle / Vastbase(EMR) 抽取多源病历数据，经编译型 Dify V6 工作流做 7 类临床一致性审计（含第 7 类医嘱关联质控）、四色预警（`red / yellow / blue / gray`）与企业微信高危告警闭环。
 - **病历时效质控（`app/timeliness/`）**：18 条时效规则与 5 分钟自动扫描，融合 JHEMR Vastbase 与 HIS/手麻 Oracle，提供全院超时解锁审批、扣罚台账与月度考核。
 - **归档前形式预检（`prearchive_service/`）**：与主服务物理隔离（零 `import app.*`）的无纸化规则中心与归档前核查引擎。
-- **企微手机端 H5**：面向医务/科室人员的「病历超时解锁查询与时效统计」三 Tab 移动门户。
+- **企微手机端 H5**：面向医务/科室人员的四 Tab 移动门户（超时解锁 / 在院预警 / 统计通报 / AI 内涵质控）。
 
 ---
 
@@ -18,7 +18,7 @@ Python 3.11 + FastAPI + Vue 3（UI-Next）全栈病历质控平台，涵盖四�
 - **独立工作区总交接与接口地图**：[docs/ACTIVE/063_PROJECT_HANDOVER_AND_JHEMR_INTEGRATION_MAP_20261119.md](docs/ACTIVE/063_PROJECT_HANDOVER_AND_JHEMR_INTEGRATION_MAP_20261119.md)
 - **系统历史升级演进总览**：[docs/reference/124_SYSTEM_EVOLUTION_HISTORY.md](docs/reference/124_SYSTEM_EVOLUTION_HISTORY.md)
 - **代码目录索引与协作指南**：[120 目录索引](docs/reference/120_REPO_DIRECTORY_INDEX_20261012.md)、[119 多 AI 协作指南](docs/reference/119_MULTI_AI_COLLABORATION_GUIDE.md)
-- **架构、部署与代码风格**：[ARCHITECTURE.md](ARCHITECTURE.md)、[DEPLOY.md](DEPLOY.md)、[CODE_STYLE.md](CODE_STYLE.md)
+- **部署与运维手册**：[DEPLOY.md](DEPLOY.md)（架构与可执行约束由代码及 `tests/test_architecture_invariants.py` 直接守护）
 
 ---
 

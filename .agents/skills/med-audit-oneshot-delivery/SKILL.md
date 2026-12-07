@@ -28,8 +28,8 @@ description: Med-Audit 一次性执行与分包工作包（WP）交付规程（P
 
 ## 3. 参考模板指针
 
-- 现役分包计划参照：`docs/ACTIVE/064_FULLSTACK_OPTIMIZATION_MASTER_PLAN_20261119.md` 与 `开发起步包/prompts-064/`。
-- 历史经典作业书/交付对参照（已归档）：`docs/archive/completed-plans-phase3-prearchive-202609/` 中的 `041`/`042`、`039`/`040`。
+- 现役分包计划参照：`docs/ACTIVE/068_HIGH_RISK_RECHECK_CLOSURE_AND_VENDORLESS_JHEMR_REMINDER_PLAN_20261202.md` 与 `开发起步包/prompts-068/`。
+- 历史经典作业书/交付对参照（已归档）：`docs/archive/completed-plans-phase6-202611/`（`064`/`066`）、`docs/archive/completed-plans-phase3-prearchive-202609/` 中的 `041`/`042`、`039`/`040`。
 
 ## 4. 红线引用（不复制正文）
 
