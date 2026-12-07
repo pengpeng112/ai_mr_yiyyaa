@@ -1,6 +1,6 @@
 """可执行架构与数据库兼容性静态守护（替代 AGENTS.md 纯散文规则）。
 
-覆盖以下 8 项机械化可检验不变量（G1–G8）：
+覆盖以下 9 项机械化可检验不变量（G1–G9）：
 - G1: Oracle 兼容——禁止在 app/ 与 prearchive_service/ 中使用 SQLAlchemy `.is_(True)` / `.is_(False)`
 - G2: Oracle 兼容——禁止在面向 Oracle 的 SQL 字符串中使用 `FETCH FIRST`
 - G3: Oracle 兼容——禁止在 `.filter()` / `.where()` 中使用 SQL 层 `col != ""` 空串比较
@@ -9,6 +9,7 @@
 - G6: 导出审计强制——所有 `export` 路由必须调用 `record_export_audit()`（显式白名单仅含 sidecar 自审代理与审计查询接口）
 - G7: 企微 H5 严格 CSP——`static/templates/mobile/timeliness_h5.html` 零内联 `<script>` 与零 `on*=` 属性
 - G8: 手工迁移与 schema 自检一致——全新 SQLite `init_db()` 后 `_verify_required_schema()` 零缺表/缺列
+- G9: PushLog 当前有效结果口径守护（盲测消融暴露的复发缺陷转化）——`app/routers/logs.py` 所有非白名单集合 GET 路由查询 `PushLog` 时必须套用 `apply_current_result_filter()`
 """
 from __future__ import annotations
 
@@ -36,6 +37,16 @@ _NON_ORACLE_SQL_FILES = {
 _EXPORT_AUDIT_ALLOWLIST = {
     ("app/routers/prearchive_admin.py", "export_coverage"),
     ("app/routers/audit.py", "list_export_audit_logs"),
+}
+
+
+# G9 PushLog 当前有效结果口径显式豁免（非业务汇总/非有效结果集合查询）：
+# - get_log_filter_options / get_dept_options: 筛选下拉元选项
+# - get_skip_reason_stats: 专查 status == "skipped" 跳过原因分布
+_LOGS_CURRENT_FILTER_ALLOWLIST = {
+    "get_log_filter_options",
+    "get_dept_options",
+    "get_skip_reason_stats",
 }
 
 
@@ -285,3 +296,67 @@ def test_g8_init_db_satisfies_verify_required_schema(tmp_path, monkeypatch):
         db_mod._verify_required_schema()
     finally:
         test_engine.dispose()
+
+
+def test_g9_logs_pushlog_collection_routes_apply_current_result_filter():
+    """G9: app/routers/logs.py 所有非白名单集合 GET 路由查询 PushLog 时须套用 apply_current_result_filter()。"""
+    logs_py = APP_DIR / "routers" / "logs.py"
+    src = logs_py.read_text(encoding="utf-8")
+    lines = src.splitlines()
+    tree = ast.parse(src, filename=str(logs_py))
+
+    funcs: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {
+        node.name: node
+        for node in tree.body
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    }
+
+    def _func_body(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
+        return "\n".join(lines[fn.lineno - 1 : fn.end_lineno])
+
+    def _local_callees(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
+        called: set[str] = set()
+        for n in ast.walk(fn):
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in funcs:
+                called.add(n.func.id)
+        return called
+
+    def _transitive_bodies(start_name: str) -> str:
+        visited: set[str] = set()
+        stack = [start_name]
+        chunks: list[str] = []
+        while stack:
+            cur = stack.pop()
+            if cur in visited or cur not in funcs:
+                continue
+            visited.add(cur)
+            fn = funcs[cur]
+            chunks.append(_func_body(fn))
+            stack.extend(_local_callees(fn) - visited)
+        return "\n".join(chunks)
+
+    violations: list[str] = []
+    for name, fn in funcs.items():
+        if name in _LOGS_CURRENT_FILTER_ALLOWLIST:
+            continue
+        get_paths: list[str] = []
+        for dec in fn.decorator_list:
+            if (
+                isinstance(dec, ast.Call)
+                and isinstance(dec.func, ast.Attribute)
+                and dec.func.attr == "get"
+                and dec.args
+                and isinstance(dec.args[0], ast.Constant)
+                and isinstance(dec.args[0].value, str)
+            ):
+                get_paths.append(dec.args[0].value)
+        if not get_paths or all("{" in p for p in get_paths):
+            continue
+        combined = _transitive_bodies(name)
+        if "PushLog" in combined and "apply_current_result_filter" not in combined:
+            violations.append(f"app/routers/logs.py:{fn.lineno} {name} ({get_paths[0]}) 未调用 apply_current_result_filter()")
+
+    assert not violations, (
+        "app/routers/logs.py 集合 GET 路由查询 PushLog 必须套用 apply_current_result_filter() "
+        "（防统计已被取代或契约失效的历史行）：\n" + "\n".join(violations)
+    )
