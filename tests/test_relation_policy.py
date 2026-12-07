@@ -65,6 +65,7 @@ class TestPolicyRegistry:
             "admission_vs_first_progress",
             "surgery_chain",
             "discharge_vs_frontpage",
+            "orders_vs_progress_nursing",  # 065 WP-02 第 7 类医嘱关联质控
         }
 
     def test_unknown_policy_fails_closed(self):

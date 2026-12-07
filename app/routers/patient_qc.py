@@ -715,8 +715,15 @@ def get_patient_qc_detail(
             audit_groups_dict[code]["alert_level"] = conclusion.alert_level or ""
 
         # 维度
+        from app.services.audit_result_mapper import extract_dimension_evidence
+
         dimensions_list = []
         for dim in dims:
+            med_ev, nur_ev = extract_dimension_evidence(
+                dim.medical_evidence_json,
+                dim.nursing_evidence_json,
+                getattr(dim, "extra_json", None),
+            )
             dimensions_list.append({
                 "dimension_code": dim.dimension_code or "",
                 "dimension_name": dim.dimension or "",
@@ -724,8 +731,8 @@ def get_patient_qc_detail(
                 "severity": dim.severity or "",
                 "alert_level": dim.alert_level or "",
                 "issue_summary": dim.issue_summary or "",
-                "medical_evidence": _safe_json_loads(dim.medical_evidence_json, []),
-                "nursing_evidence": _safe_json_loads(dim.nursing_evidence_json, []),
+                "medical_evidence": med_ev,
+                "nursing_evidence": nur_ev,
                 "recommendation": dim.recommendation or "",
                 "explanation": dim.explanation or "",
             })
@@ -1179,7 +1186,7 @@ def feedback_quick_action(
     if not feedback:
         # 首次操作，自动创建 feedback
         role_name = get_user_role(current_user.id, db) or ""
-        dept_ref = _resolve_department_by_name(db, log.dept)
+        dept_ref = _resolve_department_by_name(log.dept, db)
         dept_id = _resolve_confirm_dept_id(role_name, current_user.dept_id, dept_ref, feedback)
         feedback = QCFeedback(
             push_log_id=log.id,
@@ -1196,21 +1203,44 @@ def feedback_quick_action(
     old_status = feedback.status
 
     if body.action == "rectified":
-        feedback.status = "rectified"
-        feedback.suppress_ai_push = True
-        feedback.rectification_text = body.reason or "已整改"
-        feedback.rectification_date = now
+        # ==== 068 WP01：统一走高危整改状态机 ====
+        # 开关关闭/中低危：100% 保持既有直闭环（rectified + suppress）；高危且开关开启：
+        # 转定向 AI 复核队列（acknowledged + recheck_queued），不直接结案、不抑制推送。
+        from app.config import load_config
+        from app.services.high_risk_recheck_policy import (
+            handle_feedback_rectification_claim,
+            get_recheck_status_label,
+        )
+
+        result = handle_feedback_rectification_claim(
+            db,
+            feedback=feedback,
+            push_log=log,
+            rectification_text=body.reason or "已整改",
+            actor_user_id=current_user.id,
+            actor_name=str(getattr(current_user, "username", "") or current_user.id),
+            config=load_config(),
+            history_reason="医生快捷操作：已整改",
+        )
         feedback.is_viewed = True
         feedback.viewed_at = now
         feedback.view_count = (feedback.view_count or 0) + 1
         feedback.updated_at = now
-        db.add(QCFeedbackHistory(
-            feedback_id=feedback.id,
-            old_status=old_status,
-            new_status="rectified",
-            changed_by=current_user.id,
-            change_reason="医生快捷操作：已整改",
-        ))
+        if result["recheck_queued"]:
+            message = "已提交整改说明，高危问题已进入 AI 定向复核队列"
+        elif feedback.status == "closed":
+            message = "反馈已结案，无需重复提交"
+        else:
+            message = "已标记整改完成"
+        db.commit()
+        return MessageResponse(
+            message=message,
+            data={
+                "recheck_queued": result["recheck_queued"],
+                "recheck_status": result["recheck_status"],
+                "recheck_status_label": get_recheck_status_label(result["recheck_status"]),
+            },
+        )
 
     elif body.action == "pending":
         feedback.is_viewed = True

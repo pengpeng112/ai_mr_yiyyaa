@@ -3,10 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
-<title>病历时效质控 · 企业微信端</title>
-<link rel="stylesheet" href="/styles/mobile/timeliness_h5.css?v=20261116">
+<title>病历质控 · 企业微信端</title>
+<link rel="stylesheet" href="/styles/mobile/timeliness_h5.css?v=20261203a">
 <script src="/scripts/mobile/vue.global.prod.js"></script>
-<script src="/scripts/mobile/timeliness_h5.js?v=20261118b" defer></script>
+<script src="/scripts/mobile/timeliness_h5.js?v=20261203a" defer></script>
 </head>
 <body>
 <div id="app" v-cloak>
@@ -41,13 +41,35 @@
   <!-- ========== 主视图 ========== -->
   <div v-else-if="logged" class="page">
 
-    <!-- 紧凑顶栏 -->
+    <!-- 紧凑顶栏（WP-05 零折行重构：3 个子元素，个人中心收进底部抽屉） -->
     <header class="topbar">
-      <span class="topbar-title">病历时效质控</span>
-      <span class="topbar-user">{{ me.full_name }}（{{ me.dept_name || me.role_label }}）</span>
-      <button class="topbar-exit" v-if="caps.password_setup_required" @click="passwordSetup.open = true">设置个人密码</button>
-      <button class="topbar-exit" @click="doLogout">退出</button>
+      <span class="topbar-title">病历质控</span>
+      <button class="topbar-user-btn" type="button" @click="profileSheet = true">
+        <span class="topbar-user-name">{{ me.full_name || '当前用户' }}</span>
+        <span class="topbar-user-dept" v-if="me.dept_name || me.role_label">· {{ me.dept_name || me.role_label }}</span>
+        <span class="topbar-dot" v-if="caps.password_setup_required" aria-label="待设密码"></span>
+      </button>
+      <button class="topbar-menu-btn" type="button" @click="profileSheet = true">我的</button>
     </header>
+
+    <!-- 个人中心 Bottom Sheet（WP-05） -->
+    <div v-if="profileSheet" class="sheet-mask" @click.self="profileSheet = false">
+      <div class="sheet" role="dialog" aria-modal="true" aria-label="个人中心">
+        <div class="sheet-title">个人中心</div>
+        <div class="profile-id">
+          <span class="dim">姓名</span><b>{{ me.full_name || '当前用户' }}</b>
+          <span class="dim">工号</span><span>{{ me.username || me.emp_no || '—' }}</span>
+          <span class="dim">角色</span><span>{{ me.role_label || '—' }}</span>
+          <span class="dim">授权科室</span><span>{{ profileDeptScope }}</span>
+        </div>
+        <div v-if="caps.password_setup_required" class="profile-hint">首次使用：请先设置电脑端个人密码（工号 + 个人密码登录电脑端）。</div>
+        <div class="profile-actions">
+          <button class="btn-primary" type="button" @click="openPasswordSetupFromProfile">设置电脑端个人密码</button>
+          <button class="btn-plain" type="button" @click="logoutFromProfile">退出登录</button>
+        </div>
+        <button class="btn-plain sheet-close" type="button" @click="profileSheet = false">关闭</button>
+      </div>
+    </div>
 
     <div v-if="passwordSetup.open" class="sheet-mask" @click.self="closePasswordSetup">
       <form class="sheet" role="dialog" aria-modal="true" aria-labelledby="personal-password-title" @submit.prevent="submitPasswordSetup">
@@ -164,8 +186,15 @@
           <button class="btn-plain" v-if="evtFilter.keyword" @click="evtFilter.keyword=''; reloadEvents(true)">清空</button>
         </div>
         <div class="pill-row">
+          <button class="pill" :class="{ on: evtFilter.scope === 'in_hospital' }" @click="setEvtScope('in_hospital')">当前在院</button>
+          <button class="pill" :class="{ on: evtFilter.scope === 'discharged_unclosed' }" @click="setEvtScope('discharged_unclosed')">已出院未闭环</button>
+          <button class="pill" :class="{ on: evtFilter.scope === 'all' }" @click="setEvtScope('all')">全部</button>
+        </div>
+        <div class="pill-row">
           <button class="pill" @click="evtDeptSheet = true">▾ 科室：{{ evtFilter.dept ? deptName(evtFilter.dept) : '全部' }}</button>
           <button class="pill" @click="evtRuleSheet = true">▾ 节点：{{ evtRuleName || '全部' }}</button>
+          <button class="pill" :class="{ on: evtFilter.sort === 'recent' }" @click="setEvtSort('recent')">最新发生</button>
+          <button class="pill" :class="{ on: evtFilter.sort === 'oldest' }" @click="setEvtSort('oldest')">超时最久</button>
         </div>
       </div>
 
@@ -173,6 +202,7 @@
         <div v-for="evt in events" :key="evt.id" class="record-card evt-card" @click="openEventDetail(evt)">
           <div class="rc-top">
             <span class="rc-patient">{{ evt.patient_name || '未登记姓名' }}（{{ evt.patient_id }} · 第{{ evt.visit_id }}次）</span>
+            <span class="stale-tag" v-if="evt.is_stale_long">历史滞留</span>
             <span class="rc-tag" :class="evtTagClass(evt)">{{ evt.status_label }}</span>
           </div>
           <div class="rc-line">{{ evt.dept_name || evt.dept_code || '未知科室' }} · {{ evt.rule_name || evt.rule_code }}</div>
@@ -191,10 +221,14 @@
     <!-- ========== Tab 3：统计通报 ========== -->
     <section v-show="tab === 'stats'" class="tab-page">
       <div class="month-bar">
-        <button class="btn-plain" @click="shiftMonth(-1)">◀ 上月</button>
-        <b>{{ statsMonthLabel }}</b>
-        <button class="btn-plain" :disabled="statsMonth === currentMonth" @click="shiftMonth(1)">下月 ▶</button>
-        <button class="btn-plain" @click="statsDeptSheet = true">科室：{{ statsDeptName || (dicts.all_hospital ? '全院' : '全部授权科室') }}</button>
+        <div class="month-row">
+          <button class="btn-plain" @click="shiftMonth(-1)">◀ 上月</button>
+          <b>{{ statsMonthLabel }}</b>
+          <button class="btn-plain" :disabled="statsMonth === currentMonth" @click="shiftMonth(1)">下月 ▶</button>
+        </div>
+        <div class="month-dept-row">
+          <button class="btn-plain" @click="statsDeptSheet = true">当前科室：{{ statsDeptName || (dicts.all_hospital ? '全院' : '全部授权科室') }} ▾</button>
+        </div>
       </div>
 
       <div class="stat-grid">
@@ -268,15 +302,164 @@
       </div>
     </section>
 
-    <!-- 底部导航 -->
+    <!-- ========== Tab 4：AI 质控（WP-05 新增；切换到本 Tab 才懒加载 /ai-qc/*） ========== -->
+    <section v-show="tab === 'ai_qc'" class="tab-page">
+      <div class="ai-band">
+        <div class="kpi-grid">
+          <button class="kpi" :class="{ active: aiFilter.severity === 'high' }" @click="setAiSeverity('high')">
+            <b class="red">{{ aiSummary.high_patients }}</b>
+            <span>高危待处理</span>
+          </button>
+          <button class="kpi" :class="{ active: aiFilter.severity === 'medium' }" @click="setAiSeverity('medium')">
+            <b class="orange">{{ aiSummary.medium_patients }}</b>
+            <span>中危待关注</span>
+          </button>
+          <button class="kpi" @click="setAiSeverity('all')">
+            <b>{{ aiSummary.total_patients }}</b>
+            <span>近{{ aiFilter.days }}天核查</span>
+          </button>
+          <div class="kpi">
+            <b class="green">{{ aiSummary.rectified_count }}</b>
+            <span>已整改闭环</span>
+          </div>
+        </div>
+        <div class="ai-summary-note" v-if="aiSummary.pending_feedback_count > 0">尚有 {{ aiSummary.pending_feedback_count }} 例高/中危待确认闭环</div>
+      </div>
+
+      <div class="sticky-filters ai-filters">
+        <div class="search-row">
+          <input class="search-input" type="search" v-model.trim="aiFilter.keyword" placeholder="搜患者姓名/住院号/科室" @keyup.enter="reloadAiPatients(true)">
+          <button class="btn-plain" v-if="aiFilter.keyword" @click="aiFilter.keyword=''; reloadAiPatients(true)">清空</button>
+        </div>
+        <div class="pill-row">
+          <button class="pill" :class="{ on: aiFilter.severity === 'focus' }" @click="setAiSeverity('focus')">高/中危优先</button>
+          <button class="pill pill-red" :class="{ on: aiFilter.severity === 'high' }" @click="setAiSeverity('high')">🔴 仅高危</button>
+          <button class="pill" :class="{ on: aiFilter.severity === 'medium' }" @click="setAiSeverity('medium')">🟡 仅中危</button>
+          <button class="pill" :class="{ on: aiFilter.severity === 'all' }" @click="setAiSeverity('all')">全部</button>
+        </div>
+        <div class="pill-row">
+          <button class="pill" @click="aiDeptSheet = true">▾ 科室<span v-if="aiDeptName">：{{ aiDeptName }}</span></button>
+          <button class="pill" @click="aiTypeSheet = true">▾ 质控类型<span v-if="aiTypeName">：{{ aiTypeName }}</span></button>
+          <button class="pill" :class="{ on: aiFilter.days === 7 }" @click="setAiDays(7)">近7天</button>
+          <button class="pill" :class="{ on: aiFilter.days === 30 }" @click="setAiDays(30)">近30天</button>
+        </div>
+      </div>
+
+      <div class="card-list">
+        <button v-for="p in aiPatients" :key="p.patient_id + '-' + p.visit_number" class="record-card ai-card" :class="'sev-' + p.severity" @click="openAiDetail(p)">
+          <div class="rc-top">
+            <span class="rc-patient">{{ p.patient_name || '未登记姓名' }}（{{ p.admission_no || p.patient_id }}<template v-if="p.visit_number"> · 第{{ p.visit_number }}次</template>）</span>
+            <span class="rc-tag" :class="p.severity === 'high' ? 't-red' : (p.severity === 'medium' ? 't-orange' : 't-gray')">{{ p.severity_label }}</span>
+          </div>
+          <div class="rc-line">{{ p.dept || '未知科室' }} ·
+            <template v-if="(p.audit_types || []).length">涉及 {{ p.audit_types.length }} 类质控 · </template>
+            <span class="fb-tag" :class="p.feedback_status">{{ p.feedback_status_label }}</span>
+          </div>
+          <div class="ai-types" v-if="(p.audit_types || []).length">
+            <span class="ai-type-tag" v-for="t in p.audit_types" :key="t.code">{{ t.name }}<template v-if="t.severity === 'high'">🔴</template><template v-else-if="t.severity === 'medium'">🟡</template></span>
+          </div>
+          <div class="ai-conclusion" v-if="p.overall_conclusion">{{ p.overall_conclusion }}</div>
+          <div class="ai-meta">
+            <span class="dim">最新核查 {{ fmtTime(p.latest_push_time) }}</span>
+            <span class="ai-more">查看缺陷详情 ›</span>
+          </div>
+        </button>
+        <div v-if="aiBusy" class="loading-more">加载中…</div>
+        <div v-else-if="!aiPatients.length" class="empty-block">近{{ aiFilter.days }}天当前筛选范围内没有 AI 质控记录</div>
+        <div v-else-if="aiTotal > aiPatients.length" class="loading-more">
+          <button class="btn-plain" :disabled="aiBusy" @click="loadMoreAiPatients">加载更多…（已载 {{ aiPatients.length }}/{{ aiTotal }}）</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ========== AI 质控详情抽屉（全屏高抽屉） ========== -->
+    <div class="sheet-mask" v-if="aiDetail.visible" @click.self="aiDetail.visible = false">
+      <div class="sheet sheet-tall">
+        <template v-if="aiDetail.data">
+          <div class="sheet-title">AI 质控详情</div>
+          <div class="profile-id" style="margin-top:8px">
+            <span class="dim">患者</span><b>{{ aiDetail.data.patient.patient_name || aiDetail.data.patient.patient_id }}</b>
+            <span class="dim">住院号</span><span>{{ aiDetail.data.patient.admission_no || aiDetail.data.patient.patient_id }}<template v-if="aiDetail.data.patient.visit_number"> · 第{{ aiDetail.data.patient.visit_number }}次</template></span>
+            <span class="dim">科室</span><span>{{ aiDetail.data.patient.dept || '—' }}</span>
+            <span class="dim">风险</span><span>🔴 高危 {{ aiDetail.data.summary.high_count }} · 🟡 中危 {{ aiDetail.data.summary.medium_count }} · 低危 {{ aiDetail.data.summary.low_count }}</span>
+          </div>
+          <div class="ai-overview" v-if="aiDetail.data.summary.overall_conclusion">
+            <b>总体结论：</b>{{ aiDetail.data.summary.overall_conclusion }}
+          </div>
+          <h4 class="sheet-h4">缺陷明细（高危优先）</h4>
+          <div v-for="(item, idx) in aiDetail.data.issues" :key="idx" class="issue-card" :class="'sev-' + (item.severity || 'low')">
+            <div class="issue-head">
+              <span class="issue-dim">{{ item.dimension_name || item.dimension_code }}</span>
+              <span class="issue-type-tag">{{ item.audit_type_name }}</span>
+              <span class="rc-tag" :class="item.severity === 'high' ? 't-red' : (item.severity === 'medium' ? 't-orange' : 't-gray')">{{ item.severity_label }}</span>
+              <span v-if="aiRecheckNotes[item.push_log_id]" class="ai-recheck-badge">{{ aiRecheckNotes[item.push_log_id] }}</span>
+            </div>
+            <div class="issue-desc" v-if="item.issue_summary">
+              <template v-for="(part, pi) in splitIssueHeadline(item.issue_summary)" :key="pi"><span class="hl-tag" v-if="part.tag">【{{ part.tag }}】</span><span v-else>{{ part.text }}</span></template>
+            </div>
+            <div class="ev-box ev-a" v-if="(item.medical_evidence || []).length">
+              <span class="ev-label">{{ item.source_a_label || '病历 / 医嘱摘录' }}</span>{{ item.medical_evidence.join('\n') }}
+            </div>
+            <div class="ev-box ev-b" v-if="(item.nursing_evidence || []).length">
+              <span class="ev-label">{{ item.source_b_label || '佐证材料' }}</span>{{ item.nursing_evidence.join('\n') }}
+            </div>
+            <div class="rec-bar" v-if="item.recommendation">💡 整改建议：{{ item.recommendation }}</div>
+            <div class="rc-actions" v-if="aiDetail.data.can_feedback">
+              <button class="qa-ok" :disabled="aiFeedbackBusy" @click="aiFeedback(item, 'acknowledged')">确认属实</button>
+              <button class="qa-green" :disabled="aiFeedbackBusy" @click="aiFeedback(item, 'rectified')">已整改</button>
+              <button class="qa-gray" :disabled="aiFeedbackBusy" @click="aiFeedback(item, 'closed')">误报</button>
+            </div>
+          </div>
+          <div v-if="!(aiDetail.data.issues || []).length" class="empty-block">本次质控未发现缺陷维度</div>
+        </template>
+        <div v-else class="loading-more"><div class="spinner"></div>加载中…</div>
+        <button class="btn-plain sheet-close" @click="aiDetail.visible = false">关闭</button>
+      </div>
+    </div>
+
+    <!-- ========== AI 质控类型选择抽屉 ========== -->
+    <div class="sheet-mask" v-if="aiTypeSheet" @click.self="aiTypeSheet = false">
+      <div class="sheet">
+        <div class="sheet-title">选择质控类型</div>
+        <div class="sheet-body">
+          <button class="sheet-item" @click="pickAiType('')">全部类型</button>
+          <button v-for="t in aiTypeOptions" :key="t.code" class="sheet-item" @click="pickAiType(t.code)">
+            {{ t.name }}<span class="dim">（{{ t.code }}）</span>
+          </button>
+        </div>
+        <button class="btn-plain sheet-close" @click="aiTypeSheet = false">关闭</button>
+      </div>
+    </div>
+
+    <!-- ========== AI 质控科室选择抽屉（WP-05R P2-6：增科室搜索框） ========== -->
+    <div class="sheet-mask" v-if="aiDeptSheet" @click.self="aiDeptSheet = false">
+      <div class="sheet">
+        <div class="sheet-title">选择科室</div>
+        <input class="search-input sheet-search" type="search" v-model.trim="aiDeptSheetKeyword" placeholder="输入科室名称或编码搜索">
+        <div class="sheet-body">
+          <button class="sheet-item" @click="pickAiDept('')">{{ dicts.all_hospital ? '全院' : '全部授权科室' }}</button>
+          <button v-for="d in filteredAiDeptOptions" :key="d.code || d.name" class="sheet-item" @click="pickAiDept(d.code || d.name)">
+            {{ d.name }}<span v-if="d.code" class="dim">（{{ d.code }}）</span>
+          </button>
+          <div v-if="!filteredAiDeptOptions.length" class="empty-block">未找到匹配科室</div>
+        </div>
+        <button class="btn-plain sheet-close" @click="aiDeptSheet = false">关闭</button>
+      </div>
+    </div>
+
+    <!-- 底部导航（WP-05：升级 4 Tab） -->
     <nav class="tabbar">
       <button class="tabbar-item" :class="{ on: tab === 'unlock' }" @click="switchTab('unlock')">
         <span class="tb-icon">🔓</span><span>超时解锁</span>
-        <span v-if="overview.pending_approvals > 0" class="badge">{{ overview.pending_approvals }}</span>
+        <span v-if="overview.pending_approvals > 0" class="badge">{{ fmtBadge(overview.pending_approvals) }}</span>
       </button>
       <button class="tabbar-item" :class="{ on: tab === 'events' }" @click="switchTab('events')">
         <span class="tb-icon">⏰</span><span>在院预警</span>
-        <span v-if="overview.in_hosp_overdue + overview.in_hosp_warning > 0" class="badge">{{ overview.in_hosp_overdue + overview.in_hosp_warning }}</span>
+        <span v-if="overview.in_hosp_overdue + overview.in_hosp_warning > 0" class="badge">{{ fmtBadge(overview.in_hosp_overdue + overview.in_hosp_warning) }}</span>
+      </button>
+      <button class="tabbar-item" :class="{ on: tab === 'ai_qc' }" @click="switchTab('ai_qc')">
+        <span class="tb-icon">🤖</span><span>AI质控</span>
+        <span v-if="overview.ai_qc_high_pending > 0" class="badge">{{ fmtBadge(overview.ai_qc_high_pending) }}</span>
       </button>
       <button class="tabbar-item" :class="{ on: tab === 'stats' }" @click="switchTab('stats')">
         <span class="tb-icon">📊</span><span>统计通报</span>

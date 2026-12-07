@@ -86,11 +86,8 @@ PERM_ADMIN = "timeliness_admin"
 # 监控行销账（JH04.02.001 幽灵行清零，两科试点启用 LOCK_EMR），ADM_REC 解除封锁；
 # 仅 CHIEF_FIRST_ROUND(JH04.02.008，余 251 条幽灵行) 维持限制。
 D8_ONLY_LOCK_HINT = (
-    "D8 restriction: LOCK_EMR is not allowed for CHIEF_FIRST_ROUND(JH04.02.008) "
-    "until its remaining ghost monitor rows (251) are cleared; "
-    "ADM_REC(JH04.02.001) was unlocked on 2026-11-10 after production remediation "
-    "(65 templates recoded, 118 ghost rows settled) and may enable locking "
-    "with timeliness_admin + jhemr_write.enabled"
+    "D8 restriction: LOCK_EMR blocked on CHIEF_FIRST_ROUND(JH04.02.008) "
+    "due to remaining ghost rows; ADM_REC(JH04.02.001) unlocked since 2026-11-10"
 )
 
 DRY_RUN_SAMPLE_LIMIT = 50

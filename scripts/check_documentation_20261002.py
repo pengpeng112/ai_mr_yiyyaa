@@ -1,4 +1,4 @@
-"""只读校验文档索引、现役登记、启动导航与原文归档完整性。"""
+"""只读校验文档索引、启动导航、归档完整性和顶层资产落位。"""
 from __future__ import annotations
 
 import argparse
@@ -20,6 +20,8 @@ ALLOWED_ROOT_MD = frozenset({
     "ARCHITECTURE.md", "DEPLOY.md", "CODE_STYLE.md",
 })
 ALLOWED_DOCS_TOP_MD = frozenset({"INDEX.md", "README.md"})
+SCRIPT_SUFFIXES = frozenset({".py", ".ps1", ".sh", ".bat", ".cmd", ".sql"})
+ROOT_DEPLOY_SCRIPTS = frozenset({"docker_build.bat", "docker_deploy.sh", "entrypoint.sh"})
 DOC_ID = re.compile(r"\d{3}[A-Z]?")
 LINK = re.compile(r"\[[^\]\n]*\]\((<[^>\n]+>|[^)\n]+)\)")
 
@@ -175,6 +177,13 @@ def audit_repository(root: Path) -> dict:
         for path in sorted((root / "docs").glob("*.md")):
             if path.name not in ALLOWED_DOCS_TOP_MD and path.resolve() not in indexed:
                 errors.append(f"docs顶层散落未规范Markdown(请按00规则§3.1归位并登记INDEX): {path.relative_to(root)}")
+        for directory in (root, root / "docs"):
+            for path in sorted(directory.iterdir()):
+                if path.suffix.lower() not in SCRIPT_SUFFIXES or not path.is_file():
+                    continue
+                if directory == root and path.name in ROOT_DEPLOY_SCRIPTS:
+                    continue
+                errors.append(f"顶层散落程序或SQL(请按00规则§3归位): {path.relative_to(root)}")
         navigation = [root / name for name in NAV_FILES]
         navigation.extend((root / "docs/archive").glob("*/README.md"))
         for path in navigation:

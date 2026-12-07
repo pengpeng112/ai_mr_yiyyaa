@@ -35,7 +35,7 @@ async function legacyLogin(page: Page) {
 }
 
 async function openAuditTypesPage(page: Page) {
-  await page.locator('.el-menu').getByText(/规则与配置|治理/, { exact: true }).first().click()
+  await page.locator('.el-menu').getByText(/质控规则中心|规则与配置|治理/, { exact: true }).first().click()
   await page.locator('.el-menu-item', { hasText: '质控类型' }).first().click()
 }
 

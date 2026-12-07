@@ -28,6 +28,8 @@ def test_config_template_contains_safe_official_six_type_closure():
         "admission_first_progress",
         "surgery_chain",
         "discharge_frontpage",
+        # 065 WP-02 第 7 类医嘱关联质控（安全关闭模板）
+        "orders_progress_nursing",
     }
     for raw in audit_types:
         parsed = AuditTypeConfig.model_validate(raw)

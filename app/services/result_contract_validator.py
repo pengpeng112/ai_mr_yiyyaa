@@ -75,6 +75,14 @@ EXPECTED_DIMENSIONS: Dict[str, List[str]] = {
         "diagnosis_operation_match",
         "timeline_consistency",
     ],
+    "orders_vs_progress_nursing": [
+        "allergy_order_safety",
+        "critical_order_documentation",
+        "medication_progress_consistency",
+        "nursing_order_execution_consistency",
+        "discharge_medication_consistency",
+        "order_timeline_consistency",
+    ],
 }
 
 STATUS_TO_SEVERITY = {"pass": "low", "warn": "medium", "fail": "high", "unknown": "low"}

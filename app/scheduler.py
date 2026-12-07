@@ -202,6 +202,18 @@ def start_scheduler():
 
         _add_retention_cleanup_job()
 
+        # 068 WP02：高危定向复跑双任务（默认全关零注册，独立锁绝不与 daily/discharge 共享）
+        try:
+            _add_high_risk_recheck_jobs()
+        except Exception as exc:
+            logger.error("高危定向复跑任务注册失败: %s", exc, exc_info=True)
+
+        # 068 WP03：177 提醒投影表受控同步（默认全关零注册，独立锁 jhemr_projection_sync）
+        try:
+            _add_jhemr_projection_sync_job()
+        except Exception as exc:
+            logger.error("投影同步任务注册失败: %s", exc, exc_info=True)
+
         # 病历时效影子扫描（T4）：timeliness.enabled=false 时函数内部直接不注册
         try:
             from app.timeliness.scanner import register_timeliness_job
@@ -352,6 +364,190 @@ def _retention_cleanup_job():
         release_scheduler_run_lock(owner_id, "retention_cleanup")
 
 
+# ── 068 WP02：高危定向 AI 复跑双任务（默认全关零注册，独立锁防互跳） ──
+
+_RECHECK_JOB_POLL_ID = "high_risk_recheck_poll"
+_RECHECK_JOB_WORKER_ID = "high_risk_recheck_worker"
+
+
+def _add_high_risk_recheck_jobs(scheduler_instance=None):
+    """注册高危定向复跑定时任务（`high_risk_recheck.enabled=false` 默认零注册、零跑库）。
+
+    - enabled=True 且 emr_poll_enabled=True：注册 poll（EMR 修改只读探测）+ worker（队列消费）；
+    - enabled=True 且 emr_poll_enabled=False：仅注册 worker；
+    - 独立 `SchedulerRunLock` 锁名 `high_risk_recheck_poll` / `high_risk_recheck_worker`，
+      绝不与 `daily_push` / `discharge_push` / `timeliness_scan` 共享。
+    """
+    target = scheduler_instance if scheduler_instance is not None else _scheduler
+    if target is None:
+        return
+    try:
+        config = load_config()
+    except Exception as exc:
+        logger.error("高危定向复跑配置读取失败，跳过注册: %s", exc, exc_info=True)
+        return
+    recheck_cfg = config.get("high_risk_recheck") or {}
+    if not isinstance(recheck_cfg, dict) or not bool(recheck_cfg.get("enabled", False)):
+        logger.info("高危定向复跑未启用（high_risk_recheck.enabled=false），零注册")
+        return
+
+    emr_poll_enabled = bool(recheck_cfg.get("emr_poll_enabled", False))
+    specs = [
+        (_RECHECK_JOB_WORKER_ID, str(recheck_cfg.get("worker_cron") or "*/2 * * * *"), _high_risk_recheck_worker_job),
+    ]
+    if emr_poll_enabled:
+        specs.insert(0, (
+            _RECHECK_JOB_POLL_ID,
+            str(recheck_cfg.get("poll_cron") or "*/10 * * * *"),
+            _high_risk_recheck_poll_job,
+        ))
+
+    for job_id, cron_expr, job_func in specs:
+        valid, message = validate_cron_expression(cron_expr)
+        if not valid:
+            logger.error("高危定向复跑定时任务 Cron 无效 job_id=%s: %s", job_id, message)
+            continue
+        try:
+            trigger = CronTrigger.from_crontab(cron_expr, timezone="Asia/Shanghai")
+            target.add_job(
+                job_func,
+                trigger=trigger,
+                id=job_id,
+                replace_existing=True,
+                max_instances=1,
+                coalesce=True,
+                misfire_grace_time=300,
+            )
+            logger.info("高危定向复跑定时任务已注册: job_id=%s cron=%s", job_id, cron_expr)
+        except Exception as exc:
+            logger.error("注册高危定向复跑定时任务失败 job_id=%s: %s", job_id, exc, exc_info=True)
+
+
+def _run_high_risk_recheck_locked(lock_name: str, unlocked_fn):
+    """独立锁封装：SchedulerRunLock → 心跳线程 → 自建 SessionLocal → except rollback / finally close。"""
+    acquired, owner_id, reason = _acquire_scheduler_run_lock_impl(lock_name)
+    if not acquired:
+        logger.info("高危复跑任务跳过：运行锁未获取 lock=%s reason=%s", lock_name, reason)
+        return
+    heartbeat_stop = threading.Event()
+
+    def refresh_heartbeat() -> None:
+        while not heartbeat_stop.wait(60):
+            if not _heartbeat_scheduler_run_lock_impl(owner_id, lock_name):
+                logger.warning("高危复跑运行锁心跳未刷新: lock=%s", lock_name)
+
+    heartbeat_thread = threading.Thread(
+        target=refresh_heartbeat,
+        name=f"scheduler-lock-heartbeat-{lock_name}",
+        daemon=True,
+    )
+    heartbeat_thread.start()
+    db = SessionLocal()
+    try:
+        unlocked_fn(db)
+    except Exception as exc:
+        logger.error("高危复跑任务异常 lock=%s: %s", lock_name, exc, exc_info=True)
+        try:
+            db.rollback()
+        except Exception:
+            logger.exception("高危复跑任务回滚失败 lock=%s", lock_name)
+    finally:
+        db.close()
+        heartbeat_stop.set()
+        heartbeat_thread.join(timeout=5)
+        _release_scheduler_run_lock_impl(owner_id, lock_name)
+
+
+def _high_risk_recheck_poll_unlocked(db):
+    """EMR 病历修改只读探测（零写入 177，双闸在服务内部）。"""
+    from app.services.emr_edit_detector import detect_emr_edits_for_open_high_risk
+    summary = detect_emr_edits_for_open_high_risk(db)
+    logger.info("高危复跑 EMR 修改探测完成: %s", summary)
+    return summary
+
+
+def _high_risk_recheck_worker_unlocked(db):
+    """消费定向复跑队列（防抖到期任务逐条隔离执行）。"""
+    from app.services.high_risk_recheck_runner import run_pending_recheck_jobs
+    summary = run_pending_recheck_jobs(db)
+    logger.info(
+        "高危定向复跑消费完成: processed=%s passed=%s still_high=%s failed=%s",
+        summary.get("processed"), summary.get("passed"),
+        summary.get("still_high"), summary.get("failed"),
+    )
+    return summary
+
+
+def _high_risk_recheck_poll_job():
+    _run_high_risk_recheck_locked(_RECHECK_JOB_POLL_ID, _high_risk_recheck_poll_unlocked)
+
+
+def _high_risk_recheck_worker_job():
+    _run_high_risk_recheck_locked(_RECHECK_JOB_WORKER_ID, _high_risk_recheck_worker_unlocked)
+
+
+# ── 068 WP03：无厂商 JHEMR 提醒投影表受控同步（默认全关零注册） ──
+
+_PROJECTION_SYNC_LOCK_NAME = "jhemr_projection_sync"
+
+
+def _add_jhemr_projection_sync_job(scheduler_instance=None):
+    """注册 177 提醒投影表同步任务（仅当 `jhemr_projection.enabled == True` 时注册）。
+
+    独立 SchedulerRunLock 锁名 `jhemr_projection_sync`；写回器内部仍有三重门禁
+    （总开关 + 写账号分离 + 科室白名单）兜底，绝不意外写嘉和业务表。
+    """
+    target = scheduler_instance if scheduler_instance is not None else _scheduler
+    if target is None:
+        return
+    try:
+        config = load_config()
+    except Exception as exc:
+        logger.error("jhemr_projection 配置读取失败，跳过注册: %s", exc, exc_info=True)
+        return
+    proj_cfg = config.get("jhemr_projection") or {}
+    if not isinstance(proj_cfg, dict) or not bool(proj_cfg.get("enabled", False)):
+        logger.info("jhemr_projection 未启用（enabled=false），零注册")
+        return
+
+    cron_expr = str(proj_cfg.get("sync_cron") or "*/5 * * * *")
+    valid, message = validate_cron_expression(cron_expr)
+    if not valid:
+        logger.error("投影同步定时任务 Cron 无效: %s", message)
+        return
+    try:
+        trigger = CronTrigger.from_crontab(cron_expr, timezone="Asia/Shanghai")
+        target.add_job(
+            _jhemr_projection_sync_job,
+            trigger=trigger,
+            id="jhemr_projection_sync",
+            replace_existing=True,
+            max_instances=1,
+            coalesce=True,
+            misfire_grace_time=300,
+        )
+        logger.info("jhemr_projection 同步任务已注册: cron=%s", cron_expr)
+    except Exception as exc:
+        logger.error("注册投影同步定时任务失败: %s", exc, exc_info=True)
+
+
+def _jhemr_projection_sync_unlocked(db):
+    """受控写回（dry_run=False；门禁 1/2/3 在服务内部，blocked 时仅告警不重试）。"""
+    from app.services.jhemr_reminder_projection import sync_reminder_projection_to_jhemr
+    result = sync_reminder_projection_to_jhemr(db, dry_run=False)
+    if str(result.get("status")) == "blocked":
+        logger.warning("投影同步被门禁拦截（不重试）: reason=%s", result.get("reason"))
+    elif str(result.get("status")) == "error":
+        logger.error("投影同步执行失败: reason=%s detail=%s", result.get("reason"), result.get("detail"))
+    else:
+        logger.info("投影同步完成: %s", result)
+    return result
+
+
+def _jhemr_projection_sync_job():
+    _run_high_risk_recheck_locked(_PROJECTION_SYNC_LOCK_NAME, _jhemr_projection_sync_unlocked)
+
+
 # ── 调度配置解析 ──
 
 def _resolve_scheduler_cfg(config: dict, audit_run_mode: str) -> dict:
@@ -402,6 +598,20 @@ def _run_daily_push_for_audit_type(
 
 
 # ── 调度主路径 ──
+def _rebuild_oracle_pool_before_retry(audit_type_code: str) -> None:
+    """瞬时 Oracle 错误（ORA-12609 等）重试前重建业务连接池。
+
+    S7 承接（065 WP-01）：15s 重试前若复用同一条失效 TNS 连接会再次超时；
+    池重建失败不阻断重试（旧池已退出全局使用，直连回退仍可用）。
+    """
+    try:
+        from app.oracle_client import reset_oracle_pool
+        reset_oracle_pool()
+        logger.warning("已重建 Oracle 业务连接池，准备重试: %s", audit_type_code)
+    except Exception as pool_exc:
+        logger.error("重建 Oracle 连接池失败（不阻断重试）: %s: %s", audit_type_code, pool_exc, exc_info=True)
+
+
 def _record_scheduler_metric(lock_name: str, outcome: str) -> None:
     """调度漏斗计数（P1-09）；指标失败不得影响调度主链路。"""
     try:
@@ -602,6 +812,7 @@ def _daily_push_job_v2_unlocked(query_date_override: str = None, dept_override: 
                     )
                     if backoff > 0:
                         time.sleep(backoff)
+                    _rebuild_oracle_pool_before_retry(audit_type.code)
                     continue
                 return None, message
         return None, None
@@ -673,6 +884,7 @@ def _daily_push_job_v2_unlocked(query_date_override: str = None, dept_override: 
                         )
                         if retry_backoff_seconds > 0:
                             time.sleep(retry_backoff_seconds)
+                        _rebuild_oracle_pool_before_retry(audit_type.code)
                         continue
                     audit_type_errors.append(message)
                     failed_count += 1

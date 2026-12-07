@@ -372,6 +372,41 @@
           <el-button type="primary" :loading="saving['通知']" @click="saveNotify">保存通知渠道</el-button>
         </el-card>
       </el-tab-pane>
+
+      <!-- ── 页签 7：高危复核与提醒（068 WP04，纯只读） ── -->
+      <el-tab-pane label="高危复核与提醒" name="high_risk_recheck">
+        <h2 class="tab-title">高危定向 AI 复跑与无厂商 JHEMR 提醒（只读说明）</h2>
+        <el-alert
+          type="info"
+          :closable="false"
+          class="cfg-hint-alert"
+          title="以下两个配置段由服务器 config.json 管理（默认全部关闭，关闭时系统行为与既有流程完全一致）。本页为只读说明，不提供在线修改；上线灰度须按 068 计划经审批后由运维在配置文件调整。"
+        />
+        <el-card shadow="never" class="sub-card">
+          <template #header>高危定向 AI 复跑（high_risk_recheck）</template>
+          <p class="cfg-hint">高危问题「已整改」后不直接结案：医生点击整改 → 进入 AI 定向复核队列 → 复核通过自动结案 / 仍高危继续整改。复核记录与「申请立即复核」「质控科人工豁免」入口见整改反馈页与患者详情页。</p>
+          <el-table :data="recheckRows" size="small" border class="readonly-table">
+            <el-table-column prop="label" label="配置项" min-width="180" />
+            <el-table-column prop="default_text" label="默认值" width="200" />
+            <el-table-column prop="remark" label="说明" min-width="260" show-overflow-tooltip />
+          </el-table>
+        </el-card>
+        <el-card shadow="never" class="sub-card">
+          <template #header>无厂商 JHEMR 投影同步（jhemr_projection）</template>
+          <p class="cfg-hint">把未闭环提醒摘要同步到 177 独立投影表，嘉和客户端「病历完成」时原生弹窗提醒（零客户端改造）。同步器带三重门禁：总开关 + 写账号分离 + 试点科室白名单；表结构 SQL 见 scripts/sql/ 068 脚本包（仅审批后执行）。</p>
+          <el-table :data="projectionRows" size="small" border class="readonly-table">
+            <el-table-column prop="label" label="配置项" min-width="180" />
+            <el-table-column prop="default_text" label="默认值" width="200" />
+            <el-table-column prop="remark" label="说明" min-width="260" show-overflow-tooltip />
+          </el-table>
+        </el-card>
+        <el-card shadow="never" class="sub-card">
+          <template #header>复核状态中文口径（PC 与企微 H5 共用）</template>
+          <div class="status-chips">
+            <span v-for="chip in recheckStatusChips" :key="chip.key" class="status-chip" :class="`tone-${chip.tone}`">{{ chip.label }}</span>
+          </div>
+        </el-card>
+      </el-tab-pane>
     </el-tabs>
   </div>
 </template>
@@ -395,7 +430,10 @@ import {
   omitBlankSecret,
   parseDeptCandidates,
   parseNotifyConfig,
+  HIGH_RISK_RECHECK_DISPLAY_FIELDS,
+  JHEMR_PROJECTION_DISPLAY_FIELDS,
 } from '@/utils/config-contracts'
+import { RECHECK_STATUS_LABELS, recheckStatusTone } from '@/utils/patient-qc-contracts'
 
 const router = useRouter()
 
@@ -434,6 +472,17 @@ const holography = reactive<AnyRecord>({
   enable_on_mobile: false, user_code: '',
 })
 const previewPatientId = ref('')
+
+// ── 068 WP04：高危复核与提醒只读面板（纯静态展示，无保存路径，天然无损） ──
+const recheckRows = HIGH_RISK_RECHECK_DISPLAY_FIELDS.map((f) => ({
+  key: f.key, label: f.label, default_text: f.default_text, remark: f.remark,
+}))
+const projectionRows = JHEMR_PROJECTION_DISPLAY_FIELDS.map((f) => ({
+  key: f.key, label: f.label, default_text: f.default_text, remark: f.remark,
+}))
+const recheckStatusChips = Object.entries(RECHECK_STATUS_LABELS).map(([key, label]) => ({
+  key, label, tone: recheckStatusTone(key),
+}))
 
 /** 预览 URL：表单本地拼接（与 utils/holography.buildHolographyUrl 同语义）。 */
 const previewUrl = computed(() => {
@@ -825,4 +874,18 @@ onMounted(() => { void loadAll() })
   .cfg-grid { grid-template-columns: 1fr; }
   .target-row, .channel-row { grid-template-columns: 1fr; }
 }
+
+/* 068 WP04：高危复核与提醒只读面板 */
+.cfg-hint-alert { margin-bottom: 10px; }
+.readonly-table { width: 100%; }
+.status-chips { display: flex; gap: 8px; flex-wrap: wrap; }
+.status-chip {
+  display: inline-block; padding: 3px 12px; border-radius: 999px;
+  font-size: 12px; font-weight: 600; white-space: nowrap; flex-shrink: 0;
+  border: 1px solid var(--el-border-color); background: var(--el-fill-color-light); color: var(--el-text-color-regular);
+}
+.status-chip.tone-success { background: #f0fdf4; border-color: #bbf7d0; color: #15803d; }
+.status-chip.tone-info { background: #eff6ff; border-color: #bfdbfe; color: #1d4ed8; }
+.status-chip.tone-warning { background: #fffbeb; border-color: #fde68a; color: #b45309; }
+.status-chip.tone-danger { background: #fef2f2; border-color: #fecaca; color: #b91c1c; }
 </style>

@@ -238,6 +238,10 @@ def list_inpatients() -> list[dict]:
     attending_doctor_id / discharge_disposition / death_date_time 供责任医生映射与
     死亡口径判定（活库近 180 天 207 例死亡 death_date_time 100% 为 NULL，死亡离院
     时间记在 discharge_date_time，判定须看 discharge_disposition）。
+
+    065 WP-04（2026-11-24）：增加 ``WHERE v.discharge_date_time IS NULL``——
+    拦截 pat_visit 已有出院时间却仍残留于 pats_in_hospital 的历史脏行
+    （2026-11-23 线上实证 9 例），防止僵尸在院行进入扫描与在院预警。
     """
     sql = f"""
         SELECT
@@ -255,6 +259,7 @@ def list_inpatients() -> list[dict]:
         FROM {_qualified(T_PATS_IN_HOSPITAL)} p
         JOIN {_qualified(T_PAT_VISIT)} v
           ON v.patient_id = p.patient_id AND v.visit_id = p.visit_id
+        WHERE v.discharge_date_time IS NULL
         ORDER BY p.patient_id, p.visit_id
     """
     conn = get_jhemr_readonly_connection()
@@ -263,6 +268,82 @@ def list_inpatients() -> list[dict]:
             return _execute_select(cur, sql, [], table=T_PATS_IN_HOSPITAL)
     finally:
         conn.close()
+
+
+def list_visit_discharges(patient_visits: Sequence[Sequence[Any]]) -> list[dict]:
+    """按患者住院次批量核验出院状态（065 WP-04 历史事件只读对账辅助）。
+
+    从 jhemr.pat_visit 读取 (patient_id, visit_id, admission_date_time,
+    discharge_date_time, dept_discharge_from, doctor_in_charge_id)，用于对
+    脱离 7 天出院扫描窗的历史活跃 TLEvent 做只读核验（每批 ≤ 500 对）。
+    """
+    pairs = _normalize_pairs(patient_visits)
+    if not pairs:
+        return []
+
+    def build_sql(batch: list[tuple[str, str]]) -> tuple[str, list[Any]]:
+        sql = f"""
+            {_pairs_values_sql(batch)}
+            SELECT
+                v.patient_id,
+                v.visit_id,
+                v.admission_date_time,
+                v.discharge_date_time,
+                v.dept_discharge_from,
+                v.doctor_in_charge_id
+            FROM {_qualified(T_PAT_VISIT)} v
+            JOIN target t ON v.patient_id = t.pid AND v.visit_id = t.vid
+            ORDER BY v.patient_id, v.visit_id
+        """
+        params: list[Any] = []
+        for pid, vid in batch:
+            params.extend([pid, vid])
+        return sql, params
+
+    conn = get_jhemr_readonly_connection()
+    try:
+        return _select_with_pairs(pairs, build_sql, table=T_PAT_VISIT, conn=conn)
+    finally:
+        conn.close()
+
+
+def list_patient_names(patient_ids: Sequence[Any]) -> dict[str, str]:
+    """按患者号批量取姓名兜底（jhemr.pat_master_index；065 WP-04）。
+
+    仅当 V_QYBR 侧查不到姓名时作为兜底（历史僵尸行不在 V_QYBR 导致手机端
+    「未登记姓名」）；aizk_user 缺该表 SELECT 权限（42501）时抛
+    TimelinessPermissionMissing，由调用方捕获降级为空映射，绝不阻断主链路。
+    """
+    unique: list[str] = []
+    seen: set[str] = set()
+    for item in patient_ids or ():
+        pid = str(item or "").strip()
+        if pid and pid not in seen:
+            seen.add(pid)
+            unique.append(pid)
+    if not unique:
+        return {}
+    results: dict[str, str] = {}
+    conn = get_jhemr_readonly_connection()
+    try:
+        with conn.cursor() as cur:
+            for start in range(0, len(unique), MAX_PAIRS_PER_BATCH):
+                batch = unique[start : start + MAX_PAIRS_PER_BATCH]
+                placeholders = ", ".join(["%s"] * len(batch))
+                sql = f"""
+                    SELECT m.patient_id, m.name
+                    FROM {_qualified("pat_master_index")} m
+                    WHERE m.patient_id = ANY(%s)
+                """
+                rows = _execute_select(cur, sql, [batch], table="pat_master_index")
+                for row in rows:
+                    pid = str(row.get("patient_id") or "").strip()
+                    name = str(row.get("name") or "").strip()
+                    if pid and name:
+                        results[pid] = name
+    finally:
+        conn.close()
+    return results
 
 
 def list_recent_discharges(days: int) -> list[dict]:

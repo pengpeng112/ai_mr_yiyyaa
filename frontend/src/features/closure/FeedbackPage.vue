@@ -11,6 +11,13 @@ import { toUserMessage } from '@/api/errors'
 import { formatDateTime } from '@/utils/format'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { parseFeedbackRouteQuery } from '@/utils/route-filters'
+import { useAuthStore } from '@/stores/auth'
+import {
+  recheckJobStatusLabel,
+  recheckStatusLabel as recheckStatusLabelOf,
+  recheckStatusTone,
+  recheckTriggerLabel,
+} from '@/utils/patient-qc-contracts'
 
 interface FeedbackRow {
   log_id: number
@@ -134,6 +141,7 @@ async function openDetail(row: FeedbackRow | Record<string, unknown>) {
     detail.value = await apiGet<Record<string, unknown>>(`/qc/feedback/cases/${r.log_id}`)
     const fb = (detail.value as Record<string, unknown>).feedback as Record<string, unknown> | undefined
     confirmForm.review_comment = String(fb?.feedback_text || '')
+    void loadRecheckPanel()
   } catch (e) {
     ElMessage.error(toUserMessage(e, '加载详情失败'))
   } finally {
@@ -214,6 +222,131 @@ const detailHistory = computed(() => {
   const fb = (detail.value as Record<string, unknown>).feedback as Record<string, unknown> | undefined
   return (fb?.history as Array<Record<string, unknown>> | undefined) || []
 })
+
+// ── 068 WP04：高危复核状态卡（徽标 / 复核记录时间线 / 申请立即复核 / 质控科豁免） ──
+
+const authStore = useAuthStore()
+const canWaiveRecheck = computed(() => {
+  const role = String(authStore.roleName || '').trim().toLowerCase()
+  if (role === 'admin') return true
+  return (authStore.user?.permissions || []).includes('approve_feedback')
+})
+
+const detailFeedback = computed(() => {
+  if (!detail.value) return null
+  return ((detail.value as Record<string, unknown>).feedback as Record<string, unknown> | null) || null
+})
+const detailSeverity = computed(() => String((detail.value as Record<string, unknown>).severity || ''))
+const showRecheckCard = computed(() => {
+  const fb = detailFeedback.value
+  if (!fb) return false
+  return Boolean(String(fb.recheck_status || '').trim()) || detailSeverity.value === 'high'
+})
+const recheckStatusText = computed(() => recheckStatusLabelOf(detailFeedback.value?.recheck_status))
+const recheckTone = computed(() => recheckStatusTone(detailFeedback.value?.recheck_status))
+
+const recheckJobs = ref<Array<Record<string, unknown>>>([])
+const recheckJobsLoading = ref(false)
+const recheckBusy = ref(false)
+
+/** 严重度中文名（复核记录时间线用）。 */
+function severityCn(value: unknown): string {
+  const map: Record<string, string> = { high: '高危', medium: '中危', low: '低危' }
+  return map[String(value ?? '').trim()] || String(value ?? '')
+}
+
+function recheckJobTone(status: unknown): 'success' | 'warning' | 'danger' | 'info' | 'primary' {
+  const key = String(status ?? '')
+  if (key === 'passed') return 'success'
+  if (key === 'still_high' || key === 'failed') return 'danger'
+  if (key === 'skipped_quota' || key === 'skipped_unchanged') return 'warning'
+  if (key === 'cancelled') return 'info'
+  return 'primary'
+}
+
+async function loadRecheckJobs(feedbackId: number): Promise<void> {
+  recheckJobsLoading.value = true
+  try {
+    const data = await apiGet<{ jobs?: Array<Record<string, unknown>> }>(`/qc/feedback/${feedbackId}/recheck-jobs`)
+    recheckJobs.value = data.jobs || []
+  } catch {
+    recheckJobs.value = []
+  } finally {
+    recheckJobsLoading.value = false
+  }
+}
+
+/** 详情打开后自动加载复核记录（feedback.id 存在时）。 */
+async function loadRecheckPanel(): Promise<void> {
+  recheckJobs.value = []
+  const fb = detailFeedback.value
+  const fid = Number(fb?.id || 0)
+  if (fid > 0) await loadRecheckJobs(fid)
+}
+
+/** 申请立即复核（后端 409/400 已转中文错误提示）。 */
+async function requestRecheckNow(): Promise<void> {
+  const fb = detailFeedback.value
+  const fid = Number(fb?.id || 0)
+  if (!fid || recheckBusy.value) return
+  recheckBusy.value = true
+  try {
+    const resp = await apiPost<{ message?: string }>(`/qc/feedback/${fid}/recheck-now`)
+    ElMessage.success(resp?.message || '已申请立即定向AI复核')
+    await loadRecheckJobs(fid)
+    await openDetailRefresh()
+  } catch (e) {
+    ElMessage.error(toUserMessage(e, '申请复核失败'))
+  } finally {
+    recheckBusy.value = false
+  }
+}
+
+/** 质控科人工豁免：理由 ≥4 字必填；成功后刷新详情。 */
+async function waiveRecheck(): Promise<void> {
+  const fb = detailFeedback.value
+  const fid = Number(fb?.id || 0)
+  if (!fid) return
+  let reason = ''
+  try {
+    const result = await ElMessageBox.prompt(
+      '人工豁免将终止该高危问题的 AI 复核流程并直接结案，理由必填（至少 4 字）并写入审计留痕。',
+      '质控科人工豁免',
+      {
+        confirmButtonText: '确认豁免',
+        cancelButtonText: '取消',
+        inputPlaceholder: '请填写豁免理由（如：经人工核对属于规则误报）',
+        inputPattern: /\S{4,}/,
+        inputErrorMessage: '豁免理由至少 4 个字',
+        type: 'warning',
+      },
+    )
+    reason = String((result as { value?: string }).value || '').trim()
+  } catch {
+    return
+  }
+  try {
+    await apiPost(`/qc/feedback/${fid}/waive`, { reason })
+    ElMessage.success('已人工豁免并结案')
+    await openDetailRefresh()
+    void load()
+  } catch (e) {
+    ElMessage.error(toUserMessage(e, '豁免失败'))
+  }
+}
+
+/** 复核操作后刷新当前抽屉详情（保持 detailVisible 不闪关）。 */
+async function openDetailRefresh(): Promise<void> {
+  const logId = Number((detail.value as Record<string, unknown> | null)?.log_id || 0)
+  if (!logId) return
+  try {
+    detail.value = await apiGet<Record<string, unknown>>(`/qc/feedback/cases/${logId}`)
+    const fb = (detail.value as Record<string, unknown>).feedback as Record<string, unknown> | undefined
+    confirmForm.review_comment = String(fb?.feedback_text || '')
+    const fid = Number(fb?.id || 0)
+    if (fid > 0) await loadRecheckJobs(fid)
+  } catch { /* 保留旧详情 */ }
+}
 
 function syncRouteQuery() {
   const signature = JSON.stringify(route.query)
@@ -427,6 +560,42 @@ watch(() => route.fullPath, () => { syncRouteQuery() })
           </div>
           <el-button type="primary" size="small" @click="submitConfirm" class="mt-sm">提交</el-button>
         </el-card>
+
+        <!-- 068 WP04：高危定向 AI 复核状态卡 -->
+        <el-card v-if="showRecheckCard" shadow="never" class="mt-sm">
+          <template #header>高危 AI 定向复核</template>
+          <div class="recheck-row">
+            <span class="cfg-muted">当前复核状态</span>
+            <span class="recheck-badge" :class="`tone-${recheckTone}`">{{ recheckStatusText || '（未进入复核流程）' }}</span>
+          </div>
+          <div class="recheck-meta">
+            <span v-if="detailFeedback?.source_edit_detected_at">最近检测到病历修改：{{ formatDateTime(String(detailFeedback.source_edit_detected_at)) }}</span>
+            <span>已复核次数：{{ Number(detailFeedback?.recheck_attempts || 0) }}</span>
+          </div>
+          <div v-loading="recheckJobsLoading" class="recheck-history">
+            <div class="rh-caption">AI 复核记录</div>
+            <el-timeline v-if="recheckJobs.length" class="rh-timeline">
+              <el-timeline-item
+                v-for="job in recheckJobs"
+                :key="String(job.id)"
+                :timestamp="formatDateTime(String(job.finished_at || job.created_at || ''))"
+                :type="recheckJobTone(job.status)"
+                placement="top"
+              >
+                <div class="rh-line">
+                  {{ recheckTriggerLabel(job.trigger_source) || '复核任务' }} · {{ recheckJobStatusLabel(job.status) }}
+                  <template v-if="job.after_severity">（复核后风险：{{ severityCn(job.after_severity) }}）</template>
+                </div>
+                <div v-if="job.error_message" class="rh-err">{{ job.error_message }}</div>
+              </el-timeline-item>
+            </el-timeline>
+            <div v-else class="rh-empty">暂无复核记录</div>
+          </div>
+          <div class="recheck-actions">
+            <el-button type="primary" size="small" plain :loading="recheckBusy" @click="requestRecheckNow">申请立即复核</el-button>
+            <el-button v-if="canWaiveRecheck" type="warning" size="small" plain @click="waiveRecheck">质控科人工豁免</el-button>
+          </div>
+        </el-card>
         <el-card v-if="detailHistory.length" shadow="never" class="mt-sm">
           <template #header>处理历史</template>
           <el-timeline>
@@ -482,6 +651,27 @@ watch(() => route.fullPath, () => { syncRouteQuery() })
 .source-sections { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .source-text { margin: 0; max-height: 280px; overflow: auto; white-space: pre-wrap; word-break: break-word; font: inherit; line-height: 1.6; color: var(--el-text-color-regular); }
 .history-note { margin-left: 8px; color: var(--el-text-color-secondary); font-size: 12px; }
+
+/* 068 WP04：高危复核状态卡 */
+.recheck-row { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
+.cfg-muted { font-size: 12px; color: var(--el-text-color-secondary); }
+.recheck-badge {
+  display: inline-block; padding: 3px 12px; border-radius: 999px;
+  font-size: 12.5px; font-weight: 700; white-space: nowrap; flex-shrink: 0;
+  border: 1px solid var(--el-border-color); background: var(--el-fill-color-light); color: var(--el-text-color-regular);
+}
+.recheck-badge.tone-success { background: #f0fdf4; border-color: #bbf7d0; color: #15803d; }
+.recheck-badge.tone-info { background: #eff6ff; border-color: #bfdbfe; color: #1d4ed8; }
+.recheck-badge.tone-warning { background: #fffbeb; border-color: #fde68a; color: #b45309; }
+.recheck-badge.tone-danger { background: #fef2f2; border-color: #fecaca; color: #b91c1c; }
+.recheck-meta { display: flex; gap: 16px; flex-wrap: wrap; font-size: 12.5px; color: var(--el-text-color-secondary); margin-bottom: 8px; }
+.recheck-history { min-height: 40px; }
+.rh-caption { font-size: 12px; font-weight: 600; color: var(--el-text-color-secondary); margin-bottom: 6px; }
+.rh-timeline { padding-left: 2px; }
+.rh-line { font-size: 13px; }
+.rh-err { margin-top: 2px; font-size: 12px; color: var(--el-color-danger); word-break: break-all; }
+.rh-empty { color: var(--el-text-color-secondary); font-size: 13px; padding: 6px 0; }
+.recheck-actions { display: flex; gap: 8px; margin-top: 10px; }
 @media (max-width: 640px) { .source-sections { grid-template-columns: 1fr; } }
 
 @media (max-width: 1024px) { .kanban { grid-template-columns: repeat(2, 1fr); } }

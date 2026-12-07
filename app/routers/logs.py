@@ -127,9 +127,17 @@ def _build_stored_audit_snapshot(log_id: int, db: Session) -> dict:
         .first()
     )
 
+    from app.services.audit_result_mapper import extract_dimension_evidence
+
     dimension_rows = []
     for item in dimensions:
         issue_text = _safe_text(getattr(item, "issue_summary", "") or getattr(item, "explanation", ""))
+        extra_dict = _safe_json_loads(getattr(item, "extra_json", "{}"), {})
+        med_ev, nur_ev = extract_dimension_evidence(
+            getattr(item, "medical_evidence_json", "[]"),
+            getattr(item, "nursing_evidence_json", "[]"),
+            extra_dict,
+        )
         dimension_rows.append(
             {
                 "dimension_code": _safe_text(getattr(item, "dimension_code", "")),
@@ -146,9 +154,9 @@ def _build_stored_audit_snapshot(log_id: int, db: Session) -> dict:
                 "recommendation": _safe_text(getattr(item, "recommendation", "")),
                 "medical_content": _safe_text(getattr(item, "medical_content", "")),
                 "nursing_content": _safe_text(getattr(item, "nursing_content", "")),
-                "medical_evidence": _safe_json_loads(getattr(item, "medical_evidence_json", "[]"), []),
-                "nursing_evidence": _safe_json_loads(getattr(item, "nursing_evidence_json", "[]"), []),
-                "extra": _safe_json_loads(getattr(item, "extra_json", "{}"), {}),
+                "medical_evidence": med_ev,
+                "nursing_evidence": nur_ev,
+                "extra": extra_dict,
             }
         )
 

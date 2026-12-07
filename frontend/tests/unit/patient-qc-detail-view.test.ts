@@ -93,7 +93,10 @@ describe('WP05：区块 3 问题卡过滤与双栏证据对比', () => {
     expect(detailSource).toContain('/patient-qc/feedback/quick-action')
     expect(detailSource).toContain("kind: 'acknowledged' | 'rectified' | 'closed'")
     expect(detailSource).toContain("action: kind,")
-    expect(detailSource).toContain("action: 'rectified', reason: note || '已整改'")
+    // 068 WP04：rectified 分支保留 quick-action 端点与理由传参，按返回 recheck_queued 区分中文提示
+    expect(detailSource).toContain("action: 'rectified',")
+    expect(detailSource).toContain("reason: note || '已整改',")
+    expect(detailSource).toContain('resp?.data?.recheck_queued')
     expect(detailSource).toContain("emit('updated')")
   })
 

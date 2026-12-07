@@ -21,6 +21,72 @@ def _json_text(value: Any, fallback: str) -> str:
         return fallback
 
 
+def _parse_str_list(value: Any) -> list[str]:
+    if isinstance(value, str):
+        raw = value.strip()
+        if not raw:
+            return []
+        try:
+            value = json.loads(raw)
+        except Exception:
+            return [raw]
+    if not isinstance(value, list):
+        return []
+    out: list[str] = []
+    for item in value:
+        text = str(item or "").strip()
+        if text and text not in out:
+            out.append(text)
+    return out
+
+
+def extract_dimension_evidence(
+    medical_evidence_json: Any,
+    nursing_evidence_json: Any,
+    extra_json: Any = None,
+) -> tuple[list[str], list[str]]:
+    """统一解析维度双侧证据：优先列值，空时兜底 extra_json（恢复 6 类非 legacy 详情/H5 证据展示）。"""
+    med = _parse_str_list(medical_evidence_json)
+    nur = _parse_str_list(nursing_evidence_json)
+    if med and nur:
+        return med, nur
+
+    extra: dict[str, Any] = {}
+    if isinstance(extra_json, dict):
+        extra = extra_json
+    elif isinstance(extra_json, str) and extra_json.strip():
+        try:
+            parsed = json.loads(extra_json)
+            if isinstance(parsed, dict):
+                extra = parsed
+        except Exception:
+            extra = {}
+
+    if not med:
+        med = _parse_str_list(extra.get("medical_evidence_legacy"))
+    if not nur:
+        nur = _parse_str_list(extra.get("nursing_evidence_legacy"))
+
+    if not med or not nur:
+        issues = extra.get("issues")
+        if isinstance(issues, list):
+            for issue in issues:
+                if not isinstance(issue, dict):
+                    continue
+                if not med:
+                    ev_a = str(issue.get("evidence_a") or "").strip()
+                    if ev_a and ev_a not in med:
+                        med.append(ev_a)
+                if not nur:
+                    ev_b = str(issue.get("evidence_b") or "").strip()
+                    if ev_b and ev_b not in nur:
+                        nur.append(ev_b)
+            med = med[:5]
+            nur = nur[:5]
+
+    return med, nur
+
+
 def map_dimension_row(dim: dict[str, Any], audit_type_code: str) -> tuple[dict[str, Any], str]:
     """将 dimension 项映射为 ORM 字段字典与 extra_json 字符串。"""
     source = _as_dict(dim)

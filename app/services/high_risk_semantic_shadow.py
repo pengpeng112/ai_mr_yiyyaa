@@ -27,6 +27,17 @@ _IMPOSSIBLE_VALUE_RES = (
     re.compile(r"[^0-9A-Za-z]H\s*[:：]?\s*0(?:\.0+)?\s*cm"),
 )
 
+# 065 WP-02 医嘱质控假阳性护栏（仅 orders_vs_progress_nursing 高维评估）：
+# ① 证据提示已停嘱/停止执行；② 皮试阴性/已脱敏/已改用；③ 纯配药溶媒。
+_ORDER_STOPPED_RE = re.compile(r"(已停嘱|停止执行|已停止|停嘱|已停用|医嘱停用)")
+_ORDER_TIME_OVERLAP_RE = re.compile(r"(时间重叠|同期执行|同日仍在|执行中|有效执行)")
+_SKIN_TEST_NEGATIVE_RE = re.compile(r"(皮试阴性|皮试\(-\)|皮试（-）|已脱敏|脱敏治疗成功|已改用|改用其他)")
+_PURE_SOLVENT_RE = re.compile(
+    r"(0\.9%\s*氯化钠|5%\s*葡萄糖|10%\s*葡萄糖|葡萄糖氯化钠|灭菌注射用水|复方氯化钠|乳酸钠林格)"
+)
+# 溶媒本身携带临床意义时不得误降（如氯化钾配置于溶媒、皮试液、水化疗法）
+_SOLVENT_CLINICAL_HINT_RE = re.compile(r"(氯化钾|胰岛素|皮试|高压氧|水化)")
+
 
 def _join_evidence(value: Any) -> str:
     """把维度/issue 证据拼成原始文本（不做标点清洗，保留诊断编号）。"""
@@ -169,6 +180,28 @@ def evaluate_semantic_high_risk_dim(dim: dict[str, Any], audit_type_code: str = 
                 break
         if not safety_ok:
             reasons.append("physical_examination_lacks_direct_safety_category")
+
+    if audit_type_code == "orders_vs_progress_nursing":
+        # 医嘱质控假阳性护栏（065 WP-02）：仅作用于医嘱类型的高危评估。
+        issue_texts = [
+            _join_evidence(issue.get("evidence_a")) + _join_evidence(issue.get("evidence_b"))
+            for issue in issues if isinstance(issue, dict)
+        ]
+        all_texts = [med_raw, nur_raw, *issue_texts]
+        combined = "".join(all_texts)
+        # ① 冲突一侧提示已停嘱/停止执行，且证据无同时间窗重叠表述：
+        #    停嘱后的病程描述不构成"执行中矛盾"。
+        if any(_ORDER_STOPPED_RE.search(t) for t in all_texts if t) and not _ORDER_TIME_OVERLAP_RE.search(combined):
+            reasons.append("order_stopped_no_time_overlap")
+        # ② 皮试阴性/已脱敏/已改用：过敏用药冲突已被临床处置闭环。
+        if any(_SKIN_TEST_NEGATIVE_RE.search(t) for t in all_texts if t):
+            reasons.append("skin_test_negative_or_desensitized")
+        # ③ 纯配药溶媒被当成用药矛盾：溶媒无独立临床主张（未携带高警示/皮试词）时降级。
+        if (
+            any(_PURE_SOLVENT_RE.search(t) for t in all_texts if t)
+            and not _SOLVENT_CLINICAL_HINT_RE.search(combined)
+        ):
+            reasons.append("pure_solvent_vehicle_not_clinical_conflict")
 
     should_demote = bool(reasons)
     return {

@@ -119,6 +119,7 @@ def test_scanner_terminal_event_zero_dirty_write():
     scanner.db = db
     result = SimpleNamespace(
         event_uid=event.event_uid, rule_version_id=version.id,
+        patient_id=event.patient_id, visit_id="1",
         dept_code="0201", responsible_doctor_id=None,
         t0=NOW, deadline=None, status="COMPLETED_ON_TIME",
         matched_file_unique_id=None, completed_at=None, overdue_minutes=None,
@@ -145,6 +146,7 @@ def test_scanner_status_change_updates():
     scanner.db = db
     result = SimpleNamespace(
         event_uid=event.event_uid, rule_version_id=version.id,
+        patient_id=event.patient_id, visit_id="1",
         dept_code="0201", responsible_doctor_id=None,
         t0=NOW, deadline=None, status="OVERDUE",
         matched_file_unique_id=None, completed_at=None, overdue_minutes=30,
@@ -175,6 +177,7 @@ def test_scanner_overdue_growth_threshold():
     def _result(overdue):
         return SimpleNamespace(
             event_uid=event.event_uid, rule_version_id=version.id,
+            patient_id=event.patient_id, visit_id="1",
             dept_code="0201", responsible_doctor_id=None,
             t0=NOW, deadline=None, status="OVERDUE",
             matched_file_unique_id=None, completed_at=None, overdue_minutes=overdue,

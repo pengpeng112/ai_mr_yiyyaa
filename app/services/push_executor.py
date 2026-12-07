@@ -29,6 +29,7 @@ from app.services.record_identity import get_bundle_source_key
 
 from app.services.push_skip_policy import (
     get_empty_lab_exam_skip_reason as _get_empty_lab_exam_skip_reason_impl,
+    get_empty_orders_skip_reason as _get_empty_orders_skip_reason_impl,
     get_skip_reason as _get_skip_reason_impl,
     should_skip_patient as _should_skip_patient_impl,
     apply_audit_type_scope as _apply_audit_type_scope_impl,
@@ -49,17 +50,19 @@ MR_TYPE_BY_AUDIT_CODE = {
     "progress_vs_nursing": "病程与护理核查",
     "jyjc_vs_bcnursing": "检验检查与病程护理核查",
     "syssvsscbc": "首页手术与首次病程",
+    "orders_vs_progress_nursing": "医嘱与病程及护理核查",
     "lab_exam_vs_progress_nursing": "检验检查与病历护理核查",
     "frontpage_surgery_diagnosis_vs_first_progress": "首页手术与首次病程",
     "orders_vs_progress": "医嘱与病程及护理核查",
 }
 
 MR_TYPE_BY_BUILDER = {
-    "legacy_progress_nursing": "医嘱与病程及护理核查",
+    "legacy_progress_nursing": "病程与护理核查",
     "lab_exam_progress_nursing": "检验检查与病历护理核查",
     "lab_exam_structured_progress_nursing": "检验检查与病历护理核查",
     "frontpage_surgery_first_progress": "首页手术与首次病程",
     "orders_progress_stub": "医嘱与病程及护理核查",
+    "orders_progress_nursing": "医嘱与病程及护理核查",
 }
 
 
@@ -127,6 +130,37 @@ def with_audit_type_mr_type(dify_cfg: Dict[str, Any] | None, audit_type: Any) ->
     extra_inputs = dict(cfg.get("extra_inputs", {}) or {}) if isinstance(cfg.get("extra_inputs", {}), dict) else {}
     if configured_mr_type or not str(extra_inputs.get("mr_type") or "").strip():
         extra_inputs["mr_type"] = mr_type
+    cfg["extra_inputs"] = extra_inputs
+    return cfg
+
+
+def inject_authoritative_patient_inputs(
+    dify_cfg: Dict[str, Any] | None,
+    *,
+    patient_id: str = "",
+    patient_name: str = "",
+    visit_number: str = "",
+) -> Dict[str, Any]:
+    """向 Dify extra_inputs 注入权威患者标识（V6 Start 节点可选入参）。
+
+    复制 dify_cfg 及其 extra_inputs，仅当对应键缺失或为空时写入非空字符串
+    ``patient_id`` / ``patient_name`` / ``visit_number``，不覆盖已有显式配置。
+    三键均为普通透传参数（非保留键、非 ``mr_txt``），经
+    ``dify_output_resolver.sanitize_extra_inputs`` 安全透传至工作流。
+    """
+    cfg = dict(dify_cfg or {})
+    existing = cfg.get("extra_inputs", {})
+    extra_inputs = dict(existing) if isinstance(existing, dict) else {}
+    for key, value in (
+        ("patient_id", patient_id),
+        ("patient_name", patient_name),
+        ("visit_number", visit_number),
+    ):
+        text = str(value or "").strip()
+        if not text:
+            continue
+        if not str(extra_inputs.get(key) or "").strip():
+            extra_inputs[key] = text
     cfg["extra_inputs"] = extra_inputs
     return cfg
 
@@ -343,6 +377,30 @@ class PushExecutor:
                 "skip_reason": "empty_lab_exam",
             }
 
+        # 065 WP-02：无重点临床医嘱前置跳过（orders_vs_progress_nursing 专属）
+        orders_skip = self._get_empty_orders_skip_reason(payload)
+        if orders_skip:
+            skip_code = "empty_key_orders" if "医嘱" in orders_skip else "empty_progress_nursing"
+            db.add(
+                self._create_skipped_push_log(
+                    patient_id=patient_id,
+                    patient_records=patient_records,
+                    push_config=push_config,
+                    skip_reason=skip_code,
+                    skip_message=orders_skip,
+                )
+            )
+            return {
+                "patient_id": real_patient_id,
+                "status": "skipped",
+                "inconsistency": False,
+                "severity": "",
+                "workflow_run_id": "",
+                "elapsed_ms": 0,
+                "error": orders_skip,
+                "skip_reason": skip_code,
+            }
+
         # ACTIVE/002：Dify 前原子 claim，防止并发双调
         from app.services.push_idempotency import claim_execution, finish_execution
         execution = None
@@ -389,6 +447,11 @@ class PushExecutor:
         response_cfg = (audit_type.response or {}) if audit_type else {}
         parse_strategy = str(response_cfg.get("parse_strategy") or "hybrid")
         dify_override = self._build_dify_override(audit_type)
+        # V6 Start 节点可选入参：注入权威患者标识（LLM 不再依赖正文猜测患者身份）
+        dify_override = inject_authoritative_patient_inputs(
+            dify_override,
+            **self._extract_authoritative_patient_values(payload, bundle_records, real_patient_id, visit_number),
+        )
         dify_result = push_to_dify(
             dify_input,
             self.dify_config,
@@ -502,6 +565,10 @@ class PushExecutor:
         return _get_empty_lab_exam_skip_reason_impl(payload)
 
     @staticmethod
+    def _get_empty_orders_skip_reason(payload: Dict[str, Any]) -> str:
+        return _get_empty_orders_skip_reason_impl(payload)
+
+    @staticmethod
     def _get_surgery_chain_skip_reason(audit_type, bundle) -> tuple[str, str]:
         from app.services.push_skip_policy import get_surgery_chain_skip_reason
         return get_surgery_chain_skip_reason(audit_type, bundle)
@@ -582,6 +649,29 @@ class PushExecutor:
         real_patient_id = str(bundle.group_values.get("patient_id") or fallback_patient_id or "")
         visit_number = str(bundle.group_values.get("visit_number") or bundle_records[0].get(self.field_mapping.get("visit_number", "次数"), "") or "")
         return bundle, payload, mr_text, real_patient_id, visit_number, bundle_records
+
+    def _extract_authoritative_patient_values(
+        self,
+        payload: Dict[str, Any],
+        patient_records: List[Dict[str, Any]],
+        patient_id: str,
+        visit_number: str,
+    ) -> Dict[str, str]:
+        """从结构化 payload 与首条记录提取权威患者标识（供 extra_inputs 注入）。"""
+        patient_info = payload.get("patient_info", {}) if isinstance(payload, dict) else {}
+        if not isinstance(patient_info, dict):
+            patient_info = {}
+        first_record = patient_records[0] if patient_records else {}
+        fm = self.field_mapping
+        return {
+            "patient_id": str(patient_info.get("patient_id") or patient_id or ""),
+            "patient_name": str(
+                patient_info.get("patient_name")
+                or first_record.get(fm.get("patient_name", "患者姓名"), "")
+                or ""
+            ),
+            "visit_number": str(patient_info.get("visit_number") or visit_number or ""),
+        }
 
     def _enforce_authoritative_patient_fields(
         self,

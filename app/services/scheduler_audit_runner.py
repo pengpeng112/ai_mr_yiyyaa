@@ -14,7 +14,10 @@ from app.services.config_parser import ConfigParser
 from app.services.data_source_loader import load_patient_bundles
 from app.services.push_executor import PushExecutor, PushConfig
 from app.services.bulk_push_executor import BulkPushExecutor
-from app.services.push_parallelism import effective_parallel_workers
+from app.services.push_parallelism import (
+    effective_parallel_workers,
+    effective_scheduler_parallel_workers,
+)
 from app.services.scheduler_run_modes import audit_type_for_run_mode
 from app.services.scheduler_run_summary import sanitize_error_summary
 
@@ -33,7 +36,42 @@ def _inject_inpatient_filter(query_sql: str) -> str:
     return query_sql
 
 
-def _build_executor_from_pool(pool: dict, notify_config: dict, field_mapping: dict, parallel_workers: int):
+_DEFAULT_DISCHARGE_TIMEOUT_SECONDS = 240
+
+
+def _apply_run_mode_timeout_floor(pool: dict, audit_run_mode: str, push_settings: dict) -> dict:
+    """出院终末长病历放宽超时下限（默认 240s），避免合法 190~220s 推理被 180s 截断。"""
+    if str(audit_run_mode or "").strip() != "discharge_final":
+        return pool
+    try:
+        floor_sec = max(60, int((push_settings or {}).get("discharge_timeout_seconds") or _DEFAULT_DISCHARGE_TIMEOUT_SECONDS))
+    except (TypeError, ValueError):
+        floor_sec = _DEFAULT_DISCHARGE_TIMEOUT_SECONDS
+
+    adjusted = dict(pool)
+    base_cfg = dict(pool.get("base_config") or {})
+    if int(base_cfg.get("timeout_seconds") or 0) < floor_sec:
+        base_cfg["timeout_seconds"] = floor_sec
+    adjusted["base_config"] = base_cfg
+
+    new_targets = []
+    for item in pool.get("targets") or []:
+        t = dict(item or {})
+        if int(t.get("timeout_seconds") or base_cfg.get("timeout_seconds") or 0) < floor_sec:
+            t["timeout_seconds"] = floor_sec
+        new_targets.append(t)
+    adjusted["targets"] = new_targets
+    return adjusted
+
+
+def _build_executor_from_pool(
+    pool: dict,
+    notify_config: dict,
+    field_mapping: dict,
+    parallel_workers: int,
+    *,
+    timeout_retry_enabled: bool = True,
+):
     """按 resolve_dify_target_pool 结果构造 PushExecutor 或 BulkPushExecutor。"""
     base_config = pool.get("base_config") or {}
     if pool.get("pool_unavailable"):
@@ -49,6 +87,7 @@ def _build_executor_from_pool(pool: dict, notify_config: dict, field_mapping: di
             target_strategy=str(pool.get("strategy") or pool.get("target_strategy") or "round_robin"),
             circuit_breaker_failures=int(pool.get("circuit_breaker_failures") or 3),
             circuit_breaker_seconds=int(pool.get("circuit_breaker_seconds") or 60),
+            timeout_retry_enabled=timeout_retry_enabled,
         )
     return PushExecutor(base_config, notify_config, field_mapping)
 
@@ -82,16 +121,30 @@ def run_daily_push_for_audit_type(
 
     try:
         audit_type = audit_type_for_run_mode(audit_type, audit_run_mode)
-        parallel_workers, _ = effective_parallel_workers(
+        base_workers, base_cap_reason = effective_parallel_workers(
             (push_settings or {}).get("parallel_workers", 4),
             get_app_db_type(),
         )
+        parallel_workers, worker_cap_reason = effective_scheduler_parallel_workers(
+            base_workers,
+            get_app_db_type(),
+            audit_run_mode=audit_run_mode,
+            discharge_max_workers=(push_settings or {}).get("discharge_parallel_workers"),
+        )
+        worker_cap_reason = worker_cap_reason or base_cap_reason
+        if worker_cap_reason:
+            logger.info("[scheduler_pool] %s audit_type=%s", worker_cap_reason, getattr(audit_type, "code", ""))
+        timeout_retry_enabled = str(audit_run_mode or "").strip() != "discharge_final"
         payload_cfg = audit_type.payload or {}
         builder = str(payload_cfg.get("builder") or "")
         is_legacy_pn = builder == "legacy_progress_nursing"
         use_multi_source = not is_legacy_pn or audit_run_mode == "discharge_final"
 
-        pool = ConfigParser.resolve_dify_target_pool(config, audit_type)
+        pool = _apply_run_mode_timeout_floor(
+            ConfigParser.resolve_dify_target_pool(config, audit_type),
+            audit_run_mode,
+            push_settings,
+        )
         pool_summary = {
             "strategy": pool.get("strategy"),
             "enabled_target_count": pool.get("enabled_target_count"),
@@ -125,7 +178,11 @@ def run_daily_push_for_audit_type(
             grouped = group_by_patient(records, field_mapping)
             # legacy 路径：基配置使用全局 Dify（与历史行为一致：parse_dify_config(config)）
             # 但仍统一走 resolver 的 targets/策略；base 用全局而非 audit_type 覆盖端点时与旧逻辑对齐
-            legacy_pool = ConfigParser.resolve_dify_target_pool(config, audit_type=None)
+            legacy_pool = _apply_run_mode_timeout_floor(
+                ConfigParser.resolve_dify_target_pool(config, audit_type=None),
+                audit_run_mode,
+                push_settings,
+            )
             # 若 audit_type 也带 extra_inputs.mr_type，仍通过 PushConfig.audit_type 注入
             if legacy_pool.get("pool_unavailable"):
                 raise RuntimeError(legacy_pool.get("error_code") or "dify_target_pool_unavailable")
@@ -134,6 +191,7 @@ def run_daily_push_for_audit_type(
                 config.get("notify", {}),
                 field_mapping,
                 parallel_workers,
+                timeout_retry_enabled=timeout_retry_enabled,
             )
             pool_summary = {
                 "strategy": legacy_pool.get("strategy"),
@@ -166,8 +224,15 @@ def run_daily_push_for_audit_type(
                 config.get("notify", {}),
                 field_mapping,
                 parallel_workers,
+                timeout_retry_enabled=timeout_retry_enabled,
             )
 
+        raw_alert_policy = str((payload_cfg or {}).get("alert_policy") or "default").strip()
+        alert_policy = (
+            raw_alert_policy
+            if raw_alert_policy in {"default", "suppress", "new_high_only"}
+            else "default"
+        )
         push_config = PushConfig(
             trigger_type="auto",
             query_date=query_date,
@@ -176,7 +241,8 @@ def run_daily_push_for_audit_type(
             audit_run_mode=audit_run_mode,
             interval_ms=push_settings["interval_ms"],
             max_retry=push_settings["max_retry"],
-            notify_enabled=True,
+            notify_enabled=(alert_policy != "suppress"),
+            alert_policy=alert_policy,
         )
         if isinstance(executor, BulkPushExecutor):
             executor_mode = "bulk"

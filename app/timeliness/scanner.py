@@ -43,6 +43,13 @@ from app.config import load_config
 from app.timeliness.approval_sync import sync_approvals
 from app.timeliness.config import TimelinessPermissionMissing
 from app.timeliness.engine import evaluate
+from app.timeliness.engine.evaluate import REQUIRE_TIME_GE_T0_DEFAULTS
+from app.timeliness.engine.matchers import (
+    COMPLETION_BASIS_FIRST_SIGN,
+    TargetConfigError,
+    find_completion,
+    load_target,
+)
 from app.timeliness.engine.state import COMPLETED_LATE, COMPLETED_ON_TIME, TERMINAL_STATUSES
 from app.timeliness.engine.triggers import (
     EXTERNAL_TRIGGER_SOURCES,
@@ -206,6 +213,16 @@ class JhemrModuleReader:
 
         return jhemr_reader.list_recent_discharges(days)
 
+    def list_visit_discharges(self, patient_visits: Sequence[Sequence[Any]]) -> list[dict]:
+        from app.timeliness import jhemr_reader
+
+        return jhemr_reader.list_visit_discharges(patient_visits)
+
+    def list_patient_names(self, patient_ids: Sequence[Any]) -> dict[str, str]:
+        from app.timeliness import jhemr_reader
+
+        return jhemr_reader.list_patient_names(patient_ids)
+
     def list_files(self, patient_visits: Sequence[Sequence[Any]]) -> list[dict]:
         from app.timeliness import jhemr_reader
 
@@ -248,6 +265,19 @@ def _row_pair(row: dict) -> tuple[str, str] | None:
     pid = str(row.get("patient_id") or "").strip()
     vid = str(row.get("visit_id") or "").strip()
     return (pid, vid) if pid and vid else None
+
+
+def _source_ref_load(event: TLEvent) -> dict[str, Any]:
+    """解析事件 source_ref_json（损坏/为空按空 dict，绝不抛错阻断扫描）。"""
+    try:
+        data = json.loads(event.source_ref_json or "{}")
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _source_ref_dump(data: dict[str, Any]) -> str:
+    return json.dumps(data, ensure_ascii=False)
 
 
 def _row_as_datetime(value: Any) -> datetime | None:
@@ -541,6 +571,20 @@ def fetch_scan_snapshot(
     non_workdays = _compute_non_workdays(reader, now)
     staff_title_map = his_reader.get_staff_title_map() if his_reader is not None else None
 
+    # 065 WP-04：异常僵尸在院防护——入院超 180 天且无管床医生工号的在院行
+    # 标记 stale_zombie_admission（落台账时写入事件 source_ref_json，供手机端
+    # 与正常在院预警区分；不破坏规则引擎纯函数契约）。
+    stale_zombie_pairs: list[tuple[str, str]] = []
+    for row in inpatients:
+        pair = _row_pair(row)
+        if pair is None:
+            continue
+        if str(row.get("doctor_in_charge_id") or "").strip():
+            continue
+        admission = _row_as_datetime(row.get("admission_date_time"))
+        if admission is not None and (now - admission).days > 180:
+            stale_zombie_pairs.append(pair)
+
     return {
         "inpatients": inpatients,
         "discharges": discharges,
@@ -554,6 +598,7 @@ def fetch_scan_snapshot(
         "staff_title_map": staff_title_map or {},
         "external_events_by_type": external_events_by_type,
         "patients_scanned": len(seen),
+        "stale_zombie_pairs": stale_zombie_pairs,
     }
 
 
@@ -841,6 +886,7 @@ class TimelinessScanner:
         version: TLRuleVersion,
         run_id: int,
         now: datetime,
+        stale_zombie_pairs: set[tuple[str, str]] | None = None,
     ) -> tuple[int, int]:
         """把引擎结果落台账：新事件插入+建历史；既有事件刷新+状态变化记历史。"""
         existing = {
@@ -849,10 +895,15 @@ class TimelinessScanner:
             .filter(TLEvent.rule_code == rule.rule_code)
             .all()
         }
+        zombie_pairs = stale_zombie_pairs or set()
         created = updated = 0
         for result in results:
             event = existing.get(result.event_uid)
+            pair = (str(result.patient_id or ""), str(result.visit_id or ""))
+            is_zombie = pair in zombie_pairs
             source_ref = {"source_unique_id": result.source_unique_id}
+            if is_zombie:
+                source_ref["stale_zombie_admission"] = True
             if event is None:
                 event = TLEvent(
                     event_uid=result.event_uid,
@@ -872,7 +923,7 @@ class TimelinessScanner:
                     last_scan_at=now,
                     created_at=now,
                     updated_at=now,
-                    source_ref_json=json.dumps(source_ref, ensure_ascii=False),
+                    source_ref_json=_source_ref_dump(source_ref),
                 )
                 self.db.add(event)
                 self.db.flush()
@@ -910,6 +961,12 @@ class TimelinessScanner:
                 if not status_changed and new_overdue is not None and old_overdue is not None:
                     if abs(int(new_overdue) - int(old_overdue)) < 30:
                         new_overdue = old_overdue
+                # 065 WP-04（S7 性能承接）：已出院冻结事件（source_ref_json 含
+                # patient_discharged=true）状态未变时 overdue_minutes 沿用冻结值，
+                # 不再随 now 递增刷写（消除 30 分钟 965~1,347 行 UPDATE 尖峰；
+                # 冻结生效=零赋值零计数，snapshot_changed 亦不触发）。
+                if not status_changed and _source_ref_load(event).get("patient_discharged") is True:
+                    new_overdue = old_overdue
 
                 snapshot_changed = (
                     event.rule_version_id != new_rule_version_id
@@ -923,7 +980,17 @@ class TimelinessScanner:
                     or event.overdue_minutes != new_overdue
                 )
 
-                if status_before in TERMINAL_STATUSES and status_before == result.status and not snapshot_changed:
+                # 僵尸标记需要写回 source_ref_json（幂等：已有标记不再写）。
+                zombie_mark_pending = False
+                if is_zombie and _source_ref_load(event).get("stale_zombie_admission") is not True:
+                    zombie_mark_pending = True
+
+                if (
+                    status_before in TERMINAL_STATUSES
+                    and status_before == result.status
+                    and not snapshot_changed
+                    and not zombie_mark_pending
+                ):
                     # 终态且完全一致：直接跳过，零赋值（updated_at/last_scan_at 不动）
                     continue
 
@@ -939,6 +1006,13 @@ class TimelinessScanner:
                     event.overdue_minutes = new_overdue
                     event.last_scan_at = now
                     event.updated_at = now
+                if zombie_mark_pending:
+                    # 合并写回（保留既有 source_unique_id 等字段），不丢原字段
+                    merged = _source_ref_load(event)
+                    merged.setdefault("source_unique_id", event.matched_file_unique_id or result.source_unique_id)
+                    merged["stale_zombie_admission"] = True
+                    event.source_ref_json = _source_ref_dump(merged)
+                    event.updated_at = now
                 if status_changed:
                     self.db.add(
                         TLEventHistory(
@@ -951,10 +1025,246 @@ class TimelinessScanner:
                         )
                     )
                     updated += 1
-                elif snapshot_changed:
-                    # 无状态变化但有快照漂移（如科室补齐/截止时间变更）：记一次更新
+                elif snapshot_changed or zombie_mark_pending:
+                    # 无状态变化但有快照漂移（科室补齐/截止时间变更/僵尸标记）；
+                    # 冻结生效（overdue_frozen）时零写回零计数。
                     updated += 1
         return created, updated
+
+    # ---- 065 WP-04：已出院历史活跃事件自动对账收口 ----
+
+    #: 每轮最多对账的历史住院次对数（防拖慢 5 分钟单 worker 扫描）。
+    RECONCILE_MAX_PAIRS = 200
+    #: 需要对账的活跃状态集合（终态不进收口）。
+    RECONCILE_ACTIVE_STATUSES = ("OVERDUE", "WARNING", "PENDING")
+
+    def _completed_file_stamp(self, file_row: dict) -> datetime | None:
+        """取文书审签完成时间：优先首次签审，回退最后修改时间。"""
+        for field in ("first_mr_sign_date_time", "last_modify_date_time"):
+            stamp = _row_as_datetime(file_row.get(field))
+            if stamp is not None:
+                return stamp
+        return None
+
+    def _has_signed_file(self, files: list[dict]) -> tuple[bool, datetime | None, str]:
+        """该住院次是否存在已补签完成的合格文书（file_flag != 'T' 或有签审时间）。"""
+        best_stamp: datetime | None = None
+        best_uid = ""
+        for row in files or []:
+            file_flag = str(row.get("file_flag") or "").strip()
+            signed = bool(_row_as_datetime(row.get("first_mr_sign_date_time")))
+            if file_flag == "T" and not signed:
+                continue  # 模板占位未签，不构成补签完成
+            stamp = self._completed_file_stamp(row)
+            if stamp is not None and (best_stamp is None or stamp > best_stamp):
+                best_stamp = stamp
+                best_uid = str(row.get("file_unique_id") or "")
+        return (best_stamp is not None), best_stamp, best_uid
+
+    def _resolve_reconcile_versions(self, events: list[TLEvent]) -> dict[int, TLRuleVersion | None]:
+        """批量预加载事件所属 TLRuleVersion（优先 rule_version_id，回退 rule_code 当前版本）。"""
+        version_ids = {e.rule_version_id for e in events if e.rule_version_id}
+        fallback_codes = {e.rule_code for e in events if not e.rule_version_id}
+        versions_by_id: dict[int, TLRuleVersion] = {}
+        if version_ids:
+            for row in self.db.query(TLRuleVersion).filter(TLRuleVersion.id.in_(version_ids)).all():
+                versions_by_id[row.id] = row
+        current_by_code: dict[str, TLRuleVersion | None] = {}
+        if fallback_codes:
+            rules = self.db.query(TLRule).filter(TLRule.rule_code.in_(fallback_codes)).all()
+            current_ids = {r.current_version_id for r in rules if r.current_version_id}
+            current_versions = {}
+            if current_ids:
+                for row in self.db.query(TLRuleVersion).filter(TLRuleVersion.id.in_(current_ids)).all():
+                    current_versions[row.id] = row
+            for rule in rules:
+                current_by_code[rule.rule_code] = current_versions.get(rule.current_version_id)
+        resolved: dict[int, TLRuleVersion | None] = {}
+        for event in events:
+            if event.rule_version_id:
+                resolved[event.id] = versions_by_id.get(event.rule_version_id)
+            else:
+                resolved[event.id] = current_by_code.get(event.rule_code)
+        return resolved
+
+    def _completion_by_target(
+        self,
+        event: TLEvent,
+        version: TLRuleVersion | None,
+        files_for_pair: list[dict],
+        staff_titles: Mapping[str, str] | None,
+    ) -> tuple[datetime | None, str] | None:
+        """按规则 target_json 调权威 find_completion 匹配目标文书（WP-05R P0-2）。
+
+        返回 (完成时间, file_unique_id)；规则版本缺失 / target_json 无匹配条件时
+        返回 None（由调用方回退旧 _has_signed_file 宽口径）。文书不匹配目标
+        （如仅有《入院记录》而规则要求《首次病程》）时返回 (None, "")——
+        必须走情况 B 冻结，严禁把无关已签文书张冠李戴转 COMPLETED_LATE。
+        """
+        if version is None or not (version.target_json or "").strip():
+            return None
+        try:
+            target_dict = load_target(version.target_json)
+        except TargetConfigError:
+            return None
+        # 与 file_matches_target 同口径：四个匹配条件全空视为无有效目标（防通配）
+        if not (
+            target_dict.get("mr_class")
+            or target_dict.get("title_contains_any")
+            or target_dict.get("title_contains_all")
+            or target_dict.get("monitor_code")
+        ):
+            return None
+        try:
+            completion = find_completion(
+                files_for_pair,
+                target=version.target_json,
+                completion_basis=version.completion_basis or COMPLETION_BASIS_FIRST_SIGN,
+                t0=event.t0,
+                require_time_ge_t0=REQUIRE_TIME_GE_T0_DEFAULTS.get(version.trigger_type, False),
+                staff_titles=staff_titles or {},
+            )
+        except (TargetConfigError, ValueError):
+            # 目标配置损坏/时间条件非法：按未匹配处理（fail-safe 走冻结，绝不误结案）
+            logger.warning(
+                "时效对账：rule_code=%s target_json/completion_basis 配置异常，按未匹配处理",
+                event.rule_code,
+            )
+            return (None, "")
+        if completion is None:
+            return (None, "")
+        return completion.completed_at, (completion.file_unique_id or "")
+
+    def reconcile_stale_active_events(self, snapshot: dict, run_id: int, now: datetime) -> dict[str, int]:
+        """对滚出 7 天出院窗的历史活跃 TLEvent 做只读核验收口（065 WP-04）。
+
+        - 情况 A（文书其实早已补签完成）：转 COMPLETED_LATE / COMPLETED_ON_TIME
+          并写 TLEventHistory(reason="reconciled_after_discharge_window")；
+        - 情况 B（患者已出院但文书仍未补签）：仅在 source_ref_json 尚未标记时
+          合并写入 patient_discharged=true（严守脏写节流红线，零重复 UPDATE）；
+        - 假 Reader（Mock）未实现 list_visit_discharges 时安全跳过不抛错。
+        """
+        stats = {"candidates": 0, "reconciled_completed": 0, "reconciled_frozen": 0, "skipped_no_reader": 0}
+        reader_support = hasattr(self.reader, "list_visit_discharges") and hasattr(
+            self.reader, "list_files"
+        )
+        if not reader_support:
+            stats["skipped_no_reader"] = 1
+            return stats
+
+        in_snapshot: set[tuple[str, str]] = set()
+        for row in (snapshot.get("inpatients") or []) + (snapshot.get("discharges") or []):
+            pair = _row_pair(row if isinstance(row, dict) else dict(row))
+            if pair:
+                in_snapshot.add(pair)
+
+        stale_events = (
+            self.db.query(TLEvent)
+            .filter(TLEvent.status.in_(self.RECONCILE_ACTIVE_STATUSES))
+            .all()
+        )
+        candidates = [
+            event for event in stale_events
+            if (event.patient_id, event.visit_id) not in in_snapshot
+            and not _source_ref_load(event).get("patient_discharged")
+        ]
+        # 优先处理最久脱离窗口的事件（deadline 最早者先收口）
+        candidates.sort(key=lambda e: (e.deadline or e.t0 or now))
+        candidates = candidates[: self.RECONCILE_MAX_PAIRS]
+        stats["candidates"] = len(candidates)
+        if not candidates:
+            return stats
+
+        pairs: list[tuple[str, str]] = []
+        seen_pairs: set[tuple[str, str]] = set()
+        for event in candidates:
+            pair = (event.patient_id, event.visit_id)
+            if pair not in seen_pairs:
+                seen_pairs.add(pair)
+                pairs.append(pair)
+        try:
+            visit_rows = list(self.reader.list_visit_discharges(pairs) or [])
+            file_rows = list(self.reader.list_files(pairs) or [])
+        except Exception:
+            logger.exception("时效对账：历史住院次出院状态/文书核验失败（本轮跳过收口）")
+            return stats
+
+        discharge_map: dict[tuple[str, str], dict] = {}
+        for row in visit_rows:
+            pair = _row_pair(row)
+            if pair:
+                discharge_map[pair] = row
+        files_by_pair: dict[tuple[str, str], list[dict]] = {}
+        for row in file_rows:
+            pair = _row_pair(row)
+            if pair:
+                files_by_pair.setdefault(pair, []).append(row)
+
+        # WP-05R P0-2：按事件所属规则版本匹配目标文书（严禁把《入院记录》等
+        # 无关已签文书误判为《出院记录》/《首次查房》已完成）
+        version_map = self._resolve_reconcile_versions(candidates)
+        staff_titles = snapshot.get("staff_title_map") or {}
+
+        for event in candidates:
+            pair = (event.patient_id, event.visit_id)
+            visit_row = discharge_map.get(pair)
+            discharge_dt = _row_as_datetime((visit_row or {}).get("discharge_date_time"))
+            if discharge_dt is None:
+                # 患者对查无出院记录（可能已删除或数据缺失）：不动台账
+                continue
+            target_completion = self._completion_by_target(
+                event, version_map.get(event.id), files_by_pair.get(pair, []), staff_titles,
+            )
+            if target_completion is not None:
+                signed_at, signed_uid = target_completion
+                has_signed = signed_at is not None
+            else:
+                has_signed, signed_at, signed_uid = self._has_signed_file(files_by_pair.get(pair, []))
+            if has_signed:
+                status_before = event.status
+                is_late = signed_at is not None and event.deadline is not None and signed_at > event.deadline
+                new_status = COMPLETED_LATE if is_late else COMPLETED_ON_TIME
+                if status_before != new_status:
+                    event.status = new_status
+                    event.completed_at = signed_at
+                    if signed_uid:
+                        event.matched_file_unique_id = signed_uid
+                    if not is_late and event.overdue_minutes:
+                        event.overdue_minutes = 0
+                    event.last_scan_at = now
+                    event.updated_at = now
+                    ref = _source_ref_load(event)
+                    ref["patient_discharged"] = True
+                    if discharge_dt is not None:
+                        ref["discharge_date_time"] = discharge_dt.isoformat(timespec="seconds")
+                    event.source_ref_json = _source_ref_dump(ref)
+                    self.db.add(
+                        TLEventHistory(
+                            event_id=event.id,
+                            from_status=status_before,
+                            to_status=new_status,
+                            scan_run_id=run_id,
+                            reason="reconciled_after_discharge_window",
+                            created_at=now,
+                        )
+                    )
+                    stats["reconciled_completed"] += 1
+            else:
+                ref = _source_ref_load(event)
+                if ref.get("patient_discharged") is True:
+                    continue  # 已冻结：零重复 UPDATE（脏写节流红线）
+                ref["patient_discharged"] = True
+                if discharge_dt is not None:
+                    ref["discharge_date_time"] = discharge_dt.isoformat(timespec="seconds")
+                if event.overdue_minutes:
+                    ref["frozen_overdue_minutes"] = int(event.overdue_minutes)
+                event.source_ref_json = _source_ref_dump(ref)
+                event.updated_at = now
+                stats["reconciled_frozen"] += 1
+
+        if stats["reconciled_completed"] or stats["reconciled_frozen"]:
+            self.db.commit()
+        return stats
 
     # ---- 主流程 ----
 
@@ -1038,6 +1348,19 @@ class TimelinessScanner:
             # WP01（064 总计划）：阶段耗时日志——取数(JHEMR/HIS/V_QYBR) / 规则评估 / 落库提交
             run.patients_scanned = int(snapshot["patients_scanned"])
             _phase_fetch_ms = int((time.perf_counter() - _phase_t0) * 1000)
+            not_configured: list[str] = []
+            hook_notes: list[str] = []
+
+            # 065 WP-04：已出院历史活跃事件对账收口（每轮 ≤200 对；reader 不支持时
+            # 安全跳过）。单钩子失败不影响主扫描（rollback 后记 hook_notes）。
+            reconcile_stats: dict[str, int] = {}
+            try:
+                reconcile_stats = self.reconcile_stale_active_events(snapshot, run.id, now)
+            except Exception as reconcile_exc:
+                self.db.rollback()
+                hook_notes.append(f"reconcile_failed:{type(reconcile_exc).__name__}")
+                logger.exception("时效扫描：历史事件对账收口失败（本轮跳过，不影响主扫描）")
+            stale_zombie_pairs = set(snapshot.get("stale_zombie_pairs") or [])
 
             # 闭环 1（2026-11-13 返工）：快照审批日志 → tl_approval（幂等；
             # JHEMR 原生审批通过的原地 UPDATE 也会被跟随，flag 1→2）。
@@ -1049,8 +1372,6 @@ class TimelinessScanner:
                 .order_by(TLRule.rule_code)
                 .all()
             )
-            not_configured: list[str] = []
-            hook_notes: list[str] = []
             _phase_eval_ms = _phase_persist_ms = 0
             total_created = total_updated = 0
             warn_notified = monitor_attempted = monitor_inserted = 0
@@ -1084,7 +1405,8 @@ class TimelinessScanner:
                     _phase_eval_ms += int((time.perf_counter() - _eval_t0) * 1000)
                     _persist_t0 = time.perf_counter()
                     created, updated = self._persist_results(
-                        results, rule=rule, version=version, run_id=run.id, now=now
+                        results, rule=rule, version=version, run_id=run.id, now=now,
+                        stale_zombie_pairs=stale_zombie_pairs,
                     )
                     _phase_persist_ms += int((time.perf_counter() - _persist_t0) * 1000)
                 except Exception:
@@ -1140,6 +1462,7 @@ class TimelinessScanner:
                 "monitor_insert_attempted": monitor_attempted,
                 "monitor_inserted": monitor_inserted,
                 "hook_notes": hook_notes,
+                "reconcile": reconcile_stats,
             }
         except TimelinessPermissionMissing as exc:
             self.db.rollback()

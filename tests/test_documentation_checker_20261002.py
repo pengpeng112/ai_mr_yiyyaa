@@ -61,6 +61,18 @@ def test_valid_repository_and_archive_are_read_only(repository):
     assert before == {p: p.read_bytes() for p in repository.rglob("*") if p.is_file()}
 
 
+def test_top_level_scripts_and_sql_need_to_be_filed(repository):
+    for name in ("helper.py", "docs/check.SQL", "docker_deploy.sh", "docs/sql/check.sql"):
+        path = repository / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+
+    errors = audit_repository(repository)["errors"]
+    assert len(errors) == 2
+    assert any("helper.py" in error for error in errors)
+    assert any("check.SQL" in error for error in errors)
+
+
 @pytest.mark.parametrize("failure,expected", [
     ("missing_indexed", "路径不存在"),
     ("unregistered", "未登记INDEX"),

@@ -751,6 +751,21 @@ class JhemrCollector:
                 status=str(blws_row.get("progress_status") or ""),
                 raw=blws_row,
             ))
+        # 识别日间入出院/日间手术路径（文书模板含“日间”或索引 mr_class=EMR09.00.02），自动补全豁免场景
+        if "日间手术" not in context.scenes:
+            has_day_doc = any(
+                "日间" in str(getattr(d, "template_name", "") or getattr(d, "report_name", ""))
+                for d in context.documents
+            ) or any(
+                isinstance(item, dict)
+                and (
+                    "日间" in str(item.get("topic") or "")
+                    or str(item.get("mr_class") or "") == "EMR09.00.02"
+                )
+                for item in (context.file_index or [])
+            )
+            if has_day_doc:
+                context.scenes.append("日间手术")
         return context
 
 

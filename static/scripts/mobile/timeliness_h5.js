@@ -7,6 +7,16 @@
   var TOKEN_KEY = 'med_audit_mobile_token';
   var useCookieSession = false;
   var QUICK_REASONS = ['系统/网络故障', '急危重症抢救', '转科交接特殊情况', '外出会诊延误', '设备故障补录'];
+  // WP-05：7 类质控类型目录（与 app/services/qc_audit_catalog.json 一致；legacy 编码由 aiTypeOptions 动态并入）
+  var AI_TYPE_CATALOG = [
+    { code: 'progress_vs_nursing', name: '病程与护理核查' },
+    { code: 'jyjc_vs_bcnursing', name: '检验检查与病程护理核查' },
+    { code: 'syssvsscbc', name: '首页手术与首次病程' },
+    { code: 'admission_vs_first_progress', name: '入院与首次病程核查' },
+    { code: 'surgery_chain', name: '围手术期核查' },
+    { code: 'discharge_vs_frontpage', name: '出院与首次病程核查' },
+    { code: 'orders_vs_progress_nursing', name: '医嘱与病程及护理核查' },
+  ];
 
   var API_BASE = '/api/mobile/timeliness';
 
@@ -67,10 +77,12 @@
     me: { full_name: '', role_label: '', dept_name: '' },
     caps: { can_approve: false, can_exempt: false, jhemr_write_enabled: false },
     passwordSetup: { open: false, initial: '', next: '', confirm: '', busy: false, error: '' },
+    profileSheet: false,
     overview: {
       pending_approvals: 0, today_approvals: 0, month_approvals_total: 0,
       month_approved: 0, month_exempt: 0, month_penalty_amount: 0,
       in_hosp_overdue: 0, in_hosp_warning: 0, in_hosp_applying: 0,
+      ai_qc_high_pending: 0,
       last_scan_at: null, jhemr_write_enabled: false,
     },
     syncing: false,
@@ -80,11 +92,21 @@
     filter: { tab: 'all', keyword: '', dept: '', monitor_code: '' },
     approvals: [], approvalsTotal: 0, approvalsPage: 1, approvalsBusy: false,
     deptSheet: false, deptSheetKeyword: '',
-    // Tab2 事件
-    evtFilter: { status: 'OVERDUE', keyword: '', dept: '', rule_code: '' },
+    // Tab2 事件（WP-05：scope 范围 + sort 排序切换）
+    evtFilter: { status: 'OVERDUE', keyword: '', dept: '', rule_code: '', scope: 'in_hospital', sort: 'recent' },
     events: [], eventsTotal: 0, eventsPage: 1, eventsBusy: false,
     evtDeptSheet: false, evtDeptSheetKeyword: '', evtRuleSheet: false,
     eventDetail: { visible: false, data: null },
+    // Tab4 AI 质控（WP-05：切换到本 Tab 才懒加载 /ai-qc/* 接口）
+    aiLoaded: false,
+    aiFilter: { severity: 'focus', keyword: '', dept: '', auditType: '', days: 7 },
+    aiSummary: { high_patients: 0, medium_patients: 0, total_patients: 0, rectified_count: 0, pending_feedback_count: 0, by_audit_type: [] },
+    aiPatients: [], aiTotal: 0, aiPage: 1, aiBusy: false,
+    aiTypeSheet: false, aiDeptSheet: false, aiDeptSheetKeyword: '',
+    aiDetail: { visible: false, loading: false, data: null },
+    aiFeedbackBusy: false,
+    // 068 WP04：医生点「已整改」进入 AI 定向复核队列后的问题级中文复核徽标（push_log_id → 标签）
+    aiRecheckNotes: {},
     // Tab3 统计
     currentMonth: '',
     statsMonth: '',
@@ -112,9 +134,18 @@
     state.toastTimer = setTimeout(function () { state.toast = null; }, ms || 2400);
   }
   function fmtMoney(v) { return Number(v || 0).toLocaleString('zh-CN'); }
+  // WP-05：当年显示 MM-DD HH:MM，跨年自动显示完整 YYYY-MM-DD HH:MM
   function fmtTime(v) {
     if (!v) return '';
-    return String(v).replace('T', ' ').slice(5, 16);
+    var s = String(v).replace('T', ' ');
+    var nowYear = String(new Date().getFullYear());
+    if (s.slice(0, 4) === nowYear) return s.slice(5, 16);
+    return s.slice(0, 16);
+  }
+  // WP-05：底部导航红点角标 >99 统一显示 99+（防 3430 撑爆图标）
+  function fmtBadge(n) {
+    var v = Number(n || 0);
+    return v > 99 ? '99+' : String(v);
   }
   function monthLabel(m) { return m ? m.replace('-', '年') + '月' : ''; }
   function barClass(rate) {
@@ -241,6 +272,8 @@
       'status=' + encodeURIComponent(state.evtFilter.status),
       'page=' + state.eventsPage,
       'limit=20',
+      'scope=' + encodeURIComponent(state.evtFilter.scope || 'in_hospital'),
+      'sort=' + encodeURIComponent(state.evtFilter.sort || 'recent'),
     ];
     if (state.evtFilter.keyword) params.push('keyword=' + encodeURIComponent(state.evtFilter.keyword));
     if (state.evtFilter.dept) params.push('dept=' + encodeURIComponent(state.evtFilter.dept));
@@ -254,6 +287,36 @@
     }).finally(function () { state.eventsBusy = false; });
   }
   function loadMoreEvents() { state.eventsPage += 1; return reloadEvents(false); }
+
+  // ---- WP-05：AI 质控（/ai-qc/*，切到 ai_qc Tab 才首次请求） ----
+  function loadAiSummary() {
+    var params = ['days=' + (state.aiFilter.days || 7)];
+    if (state.aiFilter.dept) params.push('dept=' + encodeURIComponent(state.aiFilter.dept));
+    return apiGet('/ai-qc/summary?' + params.join('&')).then(function (data) {
+      state.aiSummary = data || state.aiSummary;
+    }).catch(function () { /* 降级保留旧值 */ });
+  }
+  function reloadAiPatients(reset) {
+    if (reset) state.aiPage = 1;
+    state.aiBusy = true;
+    var params = [
+      'severity=' + encodeURIComponent(state.aiFilter.severity || 'focus'),
+      'days=' + (state.aiFilter.days || 7),
+      'page=' + state.aiPage,
+      'limit=20',
+    ];
+    if (state.aiFilter.keyword) params.push('keyword=' + encodeURIComponent(state.aiFilter.keyword));
+    if (state.aiFilter.dept) params.push('dept=' + encodeURIComponent(state.aiFilter.dept));
+    if (state.aiFilter.auditType) params.push('audit_type_code=' + encodeURIComponent(state.aiFilter.auditType));
+    return apiGet('/ai-qc/patients?' + params.join('&')).then(function (data) {
+      if (state.aiPage === 1) state.aiPatients = data.items || [];
+      else state.aiPatients = state.aiPatients.concat(data.items || []);
+      state.aiTotal = data.total || 0;
+    }).catch(function () {
+      if (state.aiPage === 1) { state.aiPatients = []; state.aiTotal = 0; }
+    }).finally(function () { state.aiBusy = false; });
+  }
+  function loadMoreAiPatients() { state.aiPage += 1; return reloadAiPatients(false); }
   function loadStats() {
     var params = ['month=' + encodeURIComponent(state.statsMonth)];
     if (state.statsDept) params.push('dept=' + encodeURIComponent(state.statsDept));
@@ -384,10 +447,52 @@
         var hit = (this.dicts.departments || []).filter(function (d) { return (d.code || d.name) === this.statsDept; }.bind(this))[0];
         return hit ? hit.name : this.statsDept;
       },
+      // WP-05：AI 质控类型抽屉选项 = 7 类目录 + 近期实际出现但目录外的 legacy 编码
+      aiTypeOptions: function () {
+        var rows = AI_TYPE_CATALOG.slice();
+        var known = {};
+        rows.forEach(function (r) { known[r.code] = true; });
+        (this.aiSummary.by_audit_type || []).forEach(function (t) {
+          if (t.code && !known[t.code]) {
+            rows.push({ code: t.code, name: t.name || t.code });
+            known[t.code] = true;
+          }
+        });
+        return rows;
+      },
+      aiTypeName: function () {
+        if (!this.aiFilter.auditType) return '';
+        var hit = this.aiTypeOptions.filter(function (t) { return t.code === this.aiFilter.auditType; }.bind(this))[0];
+        return hit ? hit.name : this.aiFilter.auditType;
+      },
+      aiDeptName: function () {
+        if (!this.aiFilter.dept) return '';
+        var hit = (this.dicts.departments || []).filter(function (d) { return (d.code || d.name) === this.aiFilter.dept; }.bind(this))[0];
+        return hit ? hit.name : this.aiFilter.dept;
+      },
+      filteredAiDeptOptions: function () {
+        // WP-05R P2-6：AI 质控科室抽屉独立搜索关键字（与 Tab2 evtDeptSheetKeyword 互不干扰）
+        var kw = (this.aiDeptSheetKeyword || '').toLowerCase();
+        var rows = this.dicts.departments || [];
+        if (!kw) return rows;
+        return rows.filter(function (d) {
+          return String(d.name || '').toLowerCase().indexOf(kw) >= 0
+            || String(d.code || '').toLowerCase().indexOf(kw) >= 0;
+        });
+      },
+      // WP-05：个人中心授权科室范围文案
+      profileDeptScope: function () {
+        if (this.dicts.all_hospital) return '全院';
+        var rows = this.dicts.departments || [];
+        if (!rows.length) return this.me.dept_name || '本科室';
+        var names = rows.map(function (d) { return d.name; });
+        return names.length > 4 ? names.slice(0, 4).join('、') + ' 等 ' + names.length + ' 个科室' : names.join('、');
+      },
     },
     methods: {
       fmtMoney: fmtMoney,
       fmtTime: fmtTime,
+      fmtBadge: fmtBadge,
       barClass: barClass,
       tagClass: tagClass,
       evtTagClass: evtTagClass,
@@ -438,6 +543,105 @@
         if (t === 'unlock') { loadOverview(); reloadApprovals(true); }
         if (t === 'events') { loadOverview(); reloadEvents(true); }
         if (t === 'stats') { loadOverview(); loadStats(); }
+        // WP-05：AI 质控懒加载——首次切到该 Tab 才请求 /ai-qc/*（既有 mock 测试零影响）
+        if (t === 'ai_qc') {
+          loadOverview();
+          if (!this.aiLoaded) { this.aiLoaded = true; loadAiSummary(); reloadAiPatients(true); }
+        }
+      },
+      // ---- WP-05：AI 质控筛选与列表 ----
+      setAiSeverity: function (s) {
+        this.aiFilter.severity = s;
+        this.reloadAiPatients(true);
+      },
+      setAiDays: function (d) {
+        this.aiFilter.days = d;
+        loadAiSummary();
+        this.reloadAiPatients(true);
+      },
+      pickAiDept: function (code) {
+        this.aiFilter.dept = code;
+        this.aiDeptSheet = false;
+        this.aiDeptSheetKeyword = '';
+        loadAiSummary();
+        this.reloadAiPatients(true);
+      },
+      pickAiType: function (code) {
+        this.aiFilter.auditType = code;
+        this.aiTypeSheet = false;
+        this.reloadAiPatients(true);
+      },
+      reloadAiPatients: reloadAiPatients,
+      loadMoreAiPatients: loadMoreAiPatients,
+      // ---- WP-05：AI 质控详情抽屉 ----
+      openAiDetail: function (p) {
+        this.aiDetail = { visible: true, loading: true, data: null };
+        var query = p.visit_number ? ('?visit_number=' + encodeURIComponent(p.visit_number)) : '';
+        apiGet('/ai-qc/patients/' + encodeURIComponent(p.patient_id) + query)
+          .then(function (data) { state.aiDetail.data = data; state.aiDetail.loading = false; })
+          .catch(function () {
+            state.aiDetail.visible = false;
+            state.aiDetail.loading = false;
+            showToast('AI 质控详情加载失败', 'error');
+          });
+      },
+      // 【...】标签高亮拆分（展示层）：返回 [{tag, text}]；无标签时 tag 为空
+      splitIssueHeadline: function (text) {
+        var s = String(text || '');
+        var parts = [];
+        var re = /【([^】]{1,40})】/g;
+        var last = 0;
+        var m;
+        while ((m = re.exec(s)) !== null) {
+          if (m.index > last) parts.push({ tag: '', text: s.slice(last, m.index) });
+          parts.push({ tag: m[1], text: '' });
+          last = re.lastIndex;
+        }
+        if (last < s.length) parts.push({ tag: '', text: s.slice(last) });
+        return parts.length ? parts : [{ tag: '', text: s }];
+      },
+      aiFeedback: function (issue, action) {
+        if (!issue || !issue.push_log_id || this.aiFeedbackBusy) return;
+        var labels = { acknowledged: '已确认属实', rectified: '已登记整改', closed: '已标记误报' };
+        this.aiFeedbackBusy = true;
+        apiPost('/ai-qc/feedback', { push_log_id: issue.push_log_id, action: action, reason: '' })
+          .then(function (r) {
+            if (!r.ok) {
+              showToast(detailMessage(r, '操作失败，请稍后重试'), 'error');
+              return;
+            }
+            // 068 WP04：高危问题提交整改后端转入 AI 定向复核队列时，明确提示且卡片即时挂中文复核徽标
+            if (action === 'rectified' && r.recheck_queued) {
+              showToast('已提交整改，高危问题待 AI 复核通过后结案', 'success');
+              state.aiRecheckNotes[issue.push_log_id] = r.recheck_status_label || '已提交整改·待AI复核';
+            } else {
+              showToast(labels[action] || '操作成功', 'success');
+            }
+            // 刷新详情与列表/汇总
+            var data = state.aiDetail.data;
+            if (data && data.patient) {
+              var p = data.patient;
+              var query = p.visit_number ? ('?visit_number=' + encodeURIComponent(p.visit_number)) : '';
+              apiGet('/ai-qc/patients/' + encodeURIComponent(p.patient_id) + query)
+                .then(function (fresh) { state.aiDetail.data = fresh; })
+                .catch(function () { /* 保留旧详情 */ });
+            }
+            loadAiSummary();
+            reloadAiPatients(false);
+          })
+          .catch(function () { showToast('网络连接失败，请稍后重试', 'error'); })
+          .finally(function () { state.aiFeedbackBusy = false; });
+      },
+      openProfile: function () {
+        this.profileSheet = true;
+      },
+      openPasswordSetupFromProfile: function () {
+        this.profileSheet = false;
+        this.passwordSetup.open = true;
+      },
+      logoutFromProfile: function () {
+        this.profileSheet = false;
+        this.doLogout();
       },
       setTabFilter: function (t) {
         this.filter.tab = t;
@@ -458,6 +662,14 @@
       loadMoreEvents: loadMoreEvents,
       setEvtStatus: function (s) {
         this.evtFilter.status = s;
+        this.reloadEvents(true);
+      },
+      setEvtScope: function (s) {
+        this.evtFilter.scope = s;
+        this.reloadEvents(true);
+      },
+      setEvtSort: function (s) {
+        this.evtFilter.sort = s;
         this.reloadEvents(true);
       },
       pickDept: function (code) {

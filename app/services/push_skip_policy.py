@@ -34,6 +34,24 @@ def get_empty_lab_exam_skip_reason(payload: Dict[str, Any]) -> str:
     return ""
 
 
+def get_empty_orders_skip_reason(payload: Dict[str, Any]) -> str:
+    """医嘱质控（orders_vs_progress_nursing）前置跳过：无重点医嘱或文书全空。"""
+    if not isinstance(payload, dict):
+        return ""
+    if str(payload.get("audit_type_code") or "") != "orders_vs_progress_nursing":
+        return ""
+
+    orders = payload.get("orders") if isinstance(payload.get("orders"), list) else []
+    if not orders:
+        return "无重点临床医嘱（仅常规溶媒/计费或为空），跳过 Dify 推送"
+
+    progress_records = payload.get("progress_records") if isinstance(payload.get("progress_records"), list) else []
+    nursing_records = payload.get("nursing_records") if isinstance(payload.get("nursing_records"), list) else []
+    if not progress_records and not nursing_records:
+        return "病程和护理记录均为空，跳过 Dify 推送"
+    return ""
+
+
 def apply_audit_type_scope(query, audit_type_code: str):
     """为查询添加审计类型过滤条件。"""
     code = str(audit_type_code or "progress_vs_nursing").strip() or "progress_vs_nursing"

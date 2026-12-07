@@ -41,6 +41,28 @@ function runModeLabel(row: AuditTypeRow): string {
   return row.default_for_schedule ? '每日在院 + 出院终末' : '每日在院'
 }
 
+/**
+ * 065 WP-03：builder 编码 → 中文语义标签（含第 7 类医嘱结构化降噪）。
+ * 未知 builder 透传原编码，rawExtras 无损往返不受影响（builder 仅展示用）。
+ */
+const BUILDER_LABELS: Record<string, string> = {
+  orders_progress_nursing: '医嘱与病程及护理结构化降噪',
+  legacy_progress_nursing: '病程与护理对照（旧版单源）',
+  lab_exam_progress_nursing: '检验检查文本对照',
+  lab_exam_structured_progress_nursing: '检验检查结构化对照',
+  frontpage_surgery_first_progress: '首页手术与术后首程',
+  admission_first_progress: '入院记录与首次病程',
+  surgery_chain: '围手术期文书链',
+  discharge_frontpage: '出院记录与病案首页',
+}
+
+function builderLabel(row: AuditTypeRow): string {
+  const payload = (row.payload || {}) as Record<string, unknown>
+  const builder = String(payload.builder || '').trim()
+  if (!builder) return ''
+  return BUILDER_LABELS[builder] || builder
+}
+
 /** Dify 连通摘要（超时/来源数/目标数）。 */
 function difySummary(row: AuditTypeRow): string {
   const dify = (row.dify || {}) as Record<string, unknown>
@@ -177,6 +199,9 @@ onMounted(load)
         <p class="rule-desc">{{ displayText(row.description) || '（未填写业务描述）' }}</p>
         <div class="rule-meta">
           <el-tag size="small" type="info" effect="plain">{{ runModeLabel(row) }}</el-tag>
+          <el-tag v-if="builderLabel(row)" size="small" effect="plain" :title="`取数构建器：${((row.payload || {}) as Record<string, unknown>).builder || ''}`">
+            {{ builderLabel(row) }}
+          </el-tag>
           <span class="cell-sub">Dify：{{ difySummary(row) }}</span>
         </div>
         <div class="rule-actions">

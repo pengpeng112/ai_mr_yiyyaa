@@ -119,6 +119,38 @@ def _convert_for_inpatient_mode(audit_type):
             logger.info("在院模式已转换 jyjc_vs_bcnursing %d 个源（出院日期→在院+结果日期）", modified)
         return cloned
 
+    if code == "orders_vs_progress_nursing":
+        # 065 WP-02/WP-05R：orders Oracle SQL 源清理出院过滤并注入在院锚点。
+        # 模板 SQL 现以 `jhemr.v_qybr a` 为主表、`HIS.ORDERS o` 为医嘱表（P0-1：
+        # 防原 `FROM HIS.ORDERS a` 被 {dept_filter} 展开的 a."所在科室*" 列 ORA-00904，
+        # 且 v_qybr 提供 visit_number 防契约校验 missing_group_fields 整批丢弃）。
+        # 识别表别名：含 `jhemr.v_qybr a` 时医嘱别名为 o（a=在院视图），否则回退旧 a 语义。
+        source = (cloned.sources or {}).get("orders")
+        if source and source.query_sql and "{dept_filter}" in source.query_sql:
+            sql = _DISCHARGE_DATE_RE.sub('', source.query_sql)
+            if "jhemr.v_qybr a" in sql:
+                # v_qybr 主表：a.出院日期 IS NULL 锚定在院 + o.* 有效医嘱窗口
+                inpatient_filter = (
+                    "\n    AND a.出院日期 IS NULL"
+                    "\n    AND (o.STOP_DATE_TIME IS NULL"
+                    "\n         OR o.STOP_DATE_TIME >= TO_DATE(:query_date, 'yyyy-mm-dd')"
+                    "\n         OR o.ENTER_DATE_TIME >= TO_DATE(:query_date, 'yyyy-mm-dd')"
+                    "\n         OR o.START_DATE_TIME >= TO_DATE(:query_date, 'yyyy-mm-dd'))"
+                )
+            else:
+                # 旧模板回退：HIS.ORDERS a 无中文列，在院语义按 :query_date 窗口取
+                # "当日仍在执行或当日新开/停止"的有效医嘱（等价在院且无 ORA-00904 风险）
+                inpatient_filter = (
+                    "\n    AND (a.STOP_DATE_TIME IS NULL"
+                    "\n         OR a.STOP_DATE_TIME >= TO_DATE(:query_date, 'yyyy-mm-dd')"
+                    "\n         OR a.ENTER_DATE_TIME >= TO_DATE(:query_date, 'yyyy-mm-dd')"
+                    "\n         OR a.START_DATE_TIME >= TO_DATE(:query_date, 'yyyy-mm-dd'))"
+                )
+            sql = sql.replace("{dept_filter}", "{dept_filter}" + inpatient_filter)
+            source.query_sql = sql
+            logger.info("在院模式已转换 orders_vs_progress_nursing orders 源（v_qybr 在院 + 有效医嘱窗口）")
+        return cloned
+
     if code == "syssvsscbc":
         logger.info("在院模式：syssvsscbc 暂未实施 daily 在院过滤，待业务确认锚点")
         return audit_type
@@ -164,6 +196,20 @@ def audit_type_for_run_mode(audit_type, audit_run_mode: str):
             logger.info("出院终末模式已覆盖 audit_type=%s 的 %d 个 bulk 源，按出院日期过滤在院患者", code, modified_count)
         else:
             logger.warning("出院终末模式无法覆盖 audit_type=%s SQL：未找到 {dept_filter}", code)
+        return cloned
+
+    if code == "orders_vs_progress_nursing":
+        # 065 WP-02：orders 源注入出院日期过滤（V6 第 7 类出院终末激活出院带药 6 维）
+        DISCHARGE_FILTER = (
+            '\n    AND a."出院日期" >= TO_DATE(:query_date, \'yyyy-mm-dd\')'
+            '\n    AND a."出院日期" < TO_DATE(:query_date, \'yyyy-mm-dd\') + 1'
+        )
+        source = (cloned.sources or {}).get("orders")
+        if source and source.query_sql and "{dept_filter}" in source.query_sql:
+            source.query_sql = source.query_sql.replace("{dept_filter}", "{dept_filter}" + DISCHARGE_FILTER)
+            logger.info("出院终末模式已覆盖 orders_vs_progress_nursing orders 源，按出院日期过滤")
+        else:
+            logger.warning("出院终末模式无法覆盖 orders_vs_progress_nursing SQL：未找到 {dept_filter}")
         return cloned
 
     if code == "syssvsscbc":
@@ -224,6 +270,8 @@ _DEDICATED_CONVERT_SOURCES = {
     "lab_exam_vs_progress_nursing": ("lab", "exam", "progress"),
     "jyjc_vs_bcnursing": ("lab", "exam", "progress"),
     "syssvsscbc": ("frontpage", "first_progress"),
+    # 065 WP-02：仅 orders SQL 源参与注入；nursing 为 fanout、progress/discharge 为 EMR 托管
+    "orders_vs_progress_nursing": ("orders",),
 }
 
 # SQL 是否定义别名 a（注入过滤硬编码 a."出院日期"，无别名 a 将 ORA-00904）

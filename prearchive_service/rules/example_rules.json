@@ -183,10 +183,12 @@
       "severity": "medium",
       "deduct_ref": 10.0,
       "enabled": true,
-      "version": "2026.08.27-dev",
+      "version": "2026.11.27-066r",
       "dept_codes": [],
       "exempt": {
-        "scenes": []
+        "scenes": [
+          "日间手术"
+        ]
       },
       "min_hours_after_event": 0,
       "require_source_ready": false,
@@ -610,7 +612,7 @@
       "deduct_ref": 10.0,
       "mark_item_fid": 38,
       "mark_item_note": "FID38（030 行：入院48h，030 七问拍板口径）。词表=上级/首次查房记录（029 P0-3⑤ 现场校准前为近似词表）。口径依据：030 映射表 v1.1+046 §4.2；2026-08-29 质控科免签字授权仅覆盖一期 11 FID，本条为新口径：先 trial 观察，用户确认后方可正式发布扣分参考",
-      "version": "1",
+      "version": "2026.11.27-066r2",
       "enabled": true,
       "doc_name": "上级医师查房记录",
       "event": "admission",
@@ -623,15 +625,33 @@
         "by": "report_name_fuzzy",
         "vocab": {
           "上级医师查房记录": [
+            "上级医生查房记录",
+            "上级医生查房",
             "上级医师查房",
             "上级查房记录",
-            "首次查房记录"
+            "首次查房记录",
+            "主任医师查房",
+            "副主任医师查房",
+            "主治医师查房",
+            "主任查房",
+            "副主任查房",
+            "主治查房",
+            "教授查房",
+            "查房记录"
           ]
         },
         "exclude_vocab": [
-          "知情同意"
+          "知情同意",
+          "护理查房",
+          "药师查房"
         ],
         "template_field": "progress_template_name"
+      },
+      "exempt": {
+        "scenes": [
+          "日间手术",
+          "自动出院"
+        ]
       },
       "min_hours_after_event": 0,
       "require_source_ready": false

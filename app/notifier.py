@@ -11,6 +11,16 @@ from app.security_utils import public_error_message, validate_test_notification_
 
 logger = logging.getLogger(__name__)
 
+#: 各渠道依赖的必填回调 URL 配置键（与 app/notify_channels.py 各 sender 的读取键一致）
+_REQUIRED_URL_KEYS_BY_CHANNEL = {
+    "webhook": ("url",),
+    "wechat": ("webhook_url",),
+    "dingtalk": ("webhook_url",),
+}
+
+#: 已告警过"未配置回调 URL"的渠道类型（模块级去重：每渠道仅 WARNING 一次）
+_WARNED_UNCONFIGURED_CHANNELS: set = set()
+
 
 def send_notification(patient_id: str, result: dict, notify_config: dict):
     """根据配置向多个渠道发送通知"""
@@ -24,6 +34,14 @@ def send_notification(patient_id: str, result: dict, notify_config: dict):
         if sender is None:
             logger.warning("未知通知渠道类型: %s", ch_type)
             _log_notify(ch_type, patient_id, "failed", f"未知渠道类型: {ch_type}")
+            continue
+        # S7 止血（065 WP-01）：未配置回调 URL 的渠道静默跳过，不再反复抛
+        # ERROR + Traceback 并刷写失败 NotifyLog（3 日实测 392 次刷屏根因）。
+        url_keys = _REQUIRED_URL_KEYS_BY_CHANNEL.get(ch_type, ())
+        if url_keys and not any(str(ch_config.get(key) or "").strip() for key in url_keys):
+            if ch_type not in _WARNED_UNCONFIGURED_CHANNELS:
+                _WARNED_UNCONFIGURED_CHANNELS.add(ch_type)
+                logger.warning("通知渠道 [%s] 未配置回调 URL，已跳过发送", ch_type)
             continue
         try:
             sender.send(patient_id, result, ch_config, _build_notify_content)

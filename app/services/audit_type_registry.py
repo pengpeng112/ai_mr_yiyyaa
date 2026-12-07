@@ -40,6 +40,9 @@ _PATH_FIELDS = (
 _REQUIRE_QUERY_DATE_AND_DEPT_FILTER = {
     "jyjc_vs_bcnursing": {"lab", "exam", "progress", "nursing"},
     "syssvsscbc": {"frontpage", "first_progress"},
+    # 065 WP-02：仅对 Oracle SQL 源（orders）要求 :query_date 与 {dept_filter}；
+    # emr_vastbase 源走托管加载不强制 SQL。
+    "orders_vs_progress_nursing": {"orders"},
     # 历史配置只读兼容。
     "lab_exam_vs_progress_nursing": {"lab", "exam", "progress", "nursing"},
     "frontpage_surgery_diagnosis_vs_first_progress": {"frontpage", "first_progress"},

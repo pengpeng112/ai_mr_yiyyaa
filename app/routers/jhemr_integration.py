@@ -29,11 +29,17 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import or_
 from sqlalchemy.orm import Session, defer as orm_defer
 
+from app.auth import get_current_user
 from app.database import get_db
+from app.models import User
 from app.services.prearchive_admin_client import (
     PrearchiveAdminClient,
     PrearchiveAdminDisabled,
     PrearchiveAdminUnavailable,
+)
+from app.services.jhemr_reminder_projection import (
+    is_log_closed_by_feedback,
+    load_feedback_closure_rows,
 )
 
 logger = logging.getLogger(__name__)
@@ -263,7 +269,9 @@ async def get_jhemr_ai_reminders(
     - 二级开关 `jhemr_ai_reminder.enabled`（config.json 顶层，默认 false）：关闭时
       返回 200 + disabled=true（便于嘉和端联调时区分「未配置」与「无提醒」）；
     - 查询强制 defer 全部 4 个 CLOB（零大字段加载）+ apply_current_result_filter
-      （排除被终末覆盖的历史结果）；排除已复核/已整改闭环记录；
+      （排除被终末覆盖的历史结果）；闭环排除走 068 WP03 共用口径（人工终态恒排除；
+      开关关闭/非高危保持「rectified 即排除」；开关开启+高危仅 recheck_passed 才排除，
+      复核未通过继续提醒），items 附带 recheck_status / recheck_status_label；
     - 无任何规则开启 jhemr_reminder_policy 时直接返回空列表（不查库）。
     """
     _ = doctor_code  # 预留：写入提醒访问审计（当前只读链路先不落库）
@@ -342,22 +350,25 @@ async def get_jhemr_ai_reminders(
     if not logs:
         return _empty()
 
-    # 2b) 整改闭环排除：QCFeedback 已整改/已关闭的推送记录不再提醒
-    from app.models import QCFeedback
+    # 2b) 整改闭环排除（068 WP03 升级：高危复核未通过严禁排除，防「点整改即消失」绕过）：
+    # - 任一反馈 closed / manual_waived → 排除（人工终态恒闭环）；
+    # - 开关关闭或非高危 → 既有口径：任一反馈 rectified 即排除（100% 保持旧行为）；
+    # - 开关开启且高危 → 仅 rectified 且 recheck_status==recheck_passed 才排除；
+    #   recheck_queued/recheck_running/recheck_still_high/awaiting_edit/edit_detected/
+    #   recheck_failed 一律继续提醒。口径与 177 投影快照共用同一事实源。
+    from app.services.high_risk_recheck_policy import get_high_risk_recheck_config, get_recheck_status_label
+    from app.services.jhemr_reminder_projection import exclude_closed_by_feedback
 
-    log_ids = [log.id for log in logs]
-    closed_log_ids: set[int] = set()
-    for feedback in (
-        db.query(QCFeedback.push_log_id)
-        .filter(
-            QCFeedback.push_log_id.in_(log_ids),
-            QCFeedback.status.in_(("rectified", "closed")),
+    recheck_enabled = bool(get_high_risk_recheck_config(config).enabled)
+    closure_map = load_feedback_closure_rows(db, [log.id for log in logs])
+    logs = [
+        log for log in logs
+        if not is_log_closed_by_feedback(
+            closure_map.get(int(log.id)),
+            log_severity=str(log.severity or ""),
+            recheck_enabled=recheck_enabled,
         )
-        .all()
-    ):
-        if feedback.push_log_id:
-            closed_log_ids.add(int(feedback.push_log_id))
-    logs = [log for log in logs if log.id not in closed_log_ids]
+    ]
     if not logs:
         return _empty()
 
@@ -430,6 +441,14 @@ async def get_jhemr_ai_reminders(
             )
         except (KeyError, IndexError):
             message = f"【AI内涵质控提醒】{severity_label}（{audit_type_name}）：{summary[:200]}"
+        # 068 WP03：附加高危复核状态（向后兼容可选字段）+ 温和状态提示（总长 ≤240）
+        fb_rows = closure_map.get(int(log.id)) or []
+        recheck_status = str(getattr(fb_rows[-1], "recheck_status", "") or "") if fb_rows else ""
+        recheck_status_label = get_recheck_status_label(recheck_status)
+        if recheck_status_label:
+            message = f"{message}（当前状态：{recheck_status_label}）"
+        if len(message) > 240:
+            message = message[:239] + "…"
         items.append({
             "log_id": log.id,
             "audit_type_code": audit_type_code,
@@ -439,6 +458,8 @@ async def get_jhemr_ai_reminders(
             "block_submit": bool(audit_type_code in block_codes),
             "title": title or audit_type_name,
             "message": message,
+            "recheck_status": recheck_status,
+            "recheck_status_label": recheck_status_label,
             "push_time": log.push_time.isoformat() if log.push_time else None,
             "detail_path": (
                 f"/ui-next/#/quality/patient-detail?patient_id={patient_id}"
@@ -458,5 +479,29 @@ async def get_jhemr_ai_reminders(
         "count": len(items),
         "items": items,
     }
+
+
+# ---- 068 WP03：177 提醒投影表管理员只读预览（固定 dry_run，绝不写库） ----
+
+@router.get(
+    "/integrations/jhemr/projection/preview",
+    summary="JHEMR 提醒投影表同步预览（仅 admin；固定 dry_run 只读演练，零外部连接）",
+)
+def preview_jhemr_reminder_projection(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """管理员只读预览投影同步将写入的行统计与脱敏样例。
+
+    - 鉴权：系统用户 JWT（admin 角色，其余 403）——与 HMAC 机器通道无关；
+    - 内部固定 `dry_run=True`：零 177 连接、零写入，返回统计 + sha256[:8] 脱敏样例；
+    - 本接口绝不提供任何开启生产写入的能力（写开关只读 config.json + 门禁三重校验）。
+    """
+    from app.permissions import get_user_role
+    from app.services.jhemr_reminder_projection import sync_reminder_projection_to_jhemr
+
+    if get_user_role(current_user.id, db) != "admin":
+        raise HTTPException(status_code=403, detail="Admin role required")
+    return sync_reminder_projection_to_jhemr(db, dry_run=True)
 
 

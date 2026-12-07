@@ -48,6 +48,35 @@ SOURCE_CANONICAL_FIELDS: dict[str, list[str]] = {
         "surgery_5",
     ],
     "first_progress": ["event_time", "record_id", "record_name", "content"],
+    # HIS.ORDERS（Oracle 10.10.8.216 只读核实字段，PROMPT-00 §2.4；065 WP-02）
+    "orders": [
+        "patient_id",
+        "visit_id",
+        "order_no",
+        "order_sub_no",
+        "repeat_indicator",
+        "order_class",
+        "order_code",
+        "order_text",
+        "dosage",
+        "dosage_units",
+        "administration",
+        "frequency",
+        "start_time",
+        "stop_date_time",
+        "enter_date_time",
+        "order_status",
+        "stop_flag",
+        "ordering_dept",
+        "doctor",
+        "stop_doctor",
+        "perform_result",
+        "skin_date",
+        "limit_class",
+        "special_resistance_flag",
+        "urgent",
+        "drug_billing_attr",
+    ],
 }
 
 TIME_KEY_CANDIDATES: dict[str, list[str]] = {
@@ -57,6 +86,7 @@ TIME_KEY_CANDIDATES: dict[str, list[str]] = {
     "nursing": ["event_time"],
     "frontpage": ["event_time", "discharge_date", "admission_date"],
     "first_progress": ["event_time"],
+    "orders": ["start_time", "enter_date_time", "event_time"],
 }
 
 
@@ -65,7 +95,10 @@ def _as_text(value: Any) -> str:
 
 
 def _pick(record: dict[str, Any], field_mapping: dict[str, str], canonical_key: str) -> str:
-    candidates = [field_mapping.get(canonical_key), canonical_key]
+    mapped = field_mapping.get(canonical_key)
+    candidates = [mapped, canonical_key, canonical_key.upper()]
+    if mapped:
+        candidates.append(str(mapped).upper())
     for key in candidates:
         if not key:
             continue

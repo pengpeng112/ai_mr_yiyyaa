@@ -310,6 +310,14 @@ class QCFeedback(Base):
     created_by = Column(Integer, ForeignKey(_foreign_key("users")), nullable=False)  # 创建人（user_id）
     created_at = Column(DateTime, nullable=False, default=datetime.now, index=True)
     updated_at = Column(DateTime, nullable=False, default=datetime.now, onupdate=datetime.now)
+    # ==== 068 WP01：高危整改复核状态机字段（全部轻量标量列，严禁大 CLOB）====
+    recheck_required = Column(Boolean, default=False, index=True)          # 是否需要定向 AI 复核（高危且开关开启）
+    recheck_status = Column(String(32), default="", index=True)            # 复核状态机（PROMPT-00 §四统一枚举）
+    source_edit_detected_at = Column(DateTime, nullable=True)              # 最近一次探测到的 EMR 病历修改时间
+    source_content_hash = Column(String(64), default="")                   # 推送时 mr_text 归一化 SHA-256 指纹
+    recheck_push_log_id = Column(Integer, nullable=True)                   # 复核新生成的 PushLog ID
+    recheck_attempts = Column(Integer, default=0)                          # 已执行复核次数
+    last_recheck_at = Column(DateTime, nullable=True)                      # 最近一次复核时间
 
     __table_args__ = (
         Index('idx_qc_dept_status', 'dept_id', 'status'),
@@ -329,6 +337,40 @@ class QCFeedbackHistory(Base):
     changed_by = Column(Integer, ForeignKey(_foreign_key("users")), nullable=False)  # 变更人（user_id）
     change_reason = Column(Text, default="")
     changed_at = Column(DateTime, nullable=False, default=datetime.now, index=True)
+
+
+class QCRecheckJob(Base):
+    """068 WP01：高危定向 AI 复跑任务表（幂等队列 + 防抖；真实 Dify 调用由 WP02 消费）。"""
+    __tablename__ = _table_name("qc_recheck_job")
+
+    id = _id_column("qc_recheck_job")
+    feedback_id = Column(Integer, ForeignKey(_foreign_key("qc_feedback")), nullable=True, index=True)
+    original_push_log_id = Column(Integer, ForeignKey(_foreign_key("push_log")), nullable=False, index=True)
+    new_push_log_id = Column(Integer, nullable=True, index=True)            # 复跑产生的新 PushLog ID（WP02 回填）
+    patient_id = Column(String(50), nullable=False, index=True)
+    visit_number = Column(String(20), default="", index=True)
+    audit_type_code = Column(String(64), nullable=False, index=True)
+    trigger_source = Column(String(32), nullable=False, default="doctor_claim")  # doctor_claim | emr_edit_poll | manual_admin
+    status = Column(String(32), nullable=False, default="pending", index=True)
+    # status: pending / debouncing / running / passed / still_high / failed / skipped_quota / skipped_unchanged / cancelled
+    before_severity = Column(String(16), default="")
+    after_severity = Column(String(16), default="")
+    before_content_hash = Column(String(64), default="")
+    after_content_hash = Column(String(64), default="")
+    emr_last_modify_at = Column(DateTime, nullable=True)                    # 最近一次探测到的 EMR 文书修改时间
+    eligible_after = Column(DateTime, nullable=False, index=True)           # 防抖截止时间（此前不得复跑）
+    error_message = Column(String(500), default="")
+    created_by = Column(String(64), default="")
+    created_at = Column(DateTime, nullable=False, default=datetime.now, index=True)
+    started_at = Column(DateTime, nullable=True)
+    finished_at = Column(DateTime, nullable=True)
+
+    __table_args__ = (
+        # 同一病例同审计类型只允许一个活动任务（幂等去重查询走此索引）
+        Index('idx_recheck_job_case_status', 'patient_id', 'visit_number', 'audit_type_code', 'status'),
+        # 复跑消费扫描：status + eligible_after（WP02 按 eligible_after<=now 领取）
+        Index('idx_recheck_job_stat_eligible', 'status', 'eligible_after'),
+    )
 
 
 class ExportAuditLog(Base):

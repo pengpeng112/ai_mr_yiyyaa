@@ -8,6 +8,7 @@ from typing import Any
 
 from app.services import dify_result_normalizer as _norm
 from app.services.dify_log_utils import _fingerprint_for_log
+from app.services.qc_audit_catalog import evidence_labels as _catalog_evidence_labels
 from app.utils.text_utils import first_non_empty as _first_non_empty
 
 audit_logger = logging.getLogger("audit.dify")
@@ -19,6 +20,7 @@ _NURSING_SIDE_AUDIT_TYPES = {
     "progress_vs_nursing",
     "jyjc_vs_bcnursing",
     "lab_exam_vs_progress_nursing",
+    "orders_vs_progress_nursing",
 }
 
 
@@ -83,6 +85,11 @@ def _parse_new_schema(parsed: dict, result: dict):
     raw_judgement = parsed.get("raw_judgement", {}) or {}
 
     result["version"] = str(parsed.get("version", "1.0") or "1.0")
+    # V6.1 统一门控在结果根节点附 _meta（workflow_version/catalog_version/…），
+    # 原样保留为 workflow_meta 供排障与版本比对；根节点未知键本就被安全忽略。
+    root_meta = parsed.get("_meta")
+    if isinstance(root_meta, dict):
+        result["workflow_meta"] = root_meta
     result["patient_name"] = _first_non_empty(patient.get("patient_name"), patient.get("患者姓名"))
     result["patient_id"] = _first_non_empty(patient.get("patient_id"), patient.get("患者ID"))
     result["visit_number"] = _first_non_empty(patient.get("visit_number"), patient.get("次数"))
@@ -331,7 +338,7 @@ def _to_bool(value: Any) -> bool:
 
 
 def _dimension_code_from_name(name: str) -> str:
-    normalized = str(name or "")
+    normalized = str(name or "").strip()
     mapping = {
         "诊断一致性": "diagnosis_consistency",
         "护理级别执行": "nursing_level_consistency",
@@ -343,6 +350,20 @@ def _dimension_code_from_name(name: str) -> str:
         "诊疗措施一致性": "treatment_measure_consistency",
         "时间合理性": "timeline_consistency",
     }
+    if normalized in mapping:
+        return mapping[normalized]
+    # 065 WP-02：未命中手写映射时按唯一机器源目录的中文维度名解析
+    # （第 7 类医嘱维度等新增类型零手写维护，含全称；简称变体走手写兜底表）。
+    try:
+        from app.services.qc_audit_catalog import load_catalog
+        for spec in load_catalog().get("audit_types", []):
+            if not isinstance(spec, dict):
+                continue
+            for dim in spec.get("dimensions", []) or []:
+                if isinstance(dim, dict) and str(dim.get("name") or "").strip() == normalized:
+                    return str(dim.get("code") or "")
+    except Exception:
+        audit_logger.exception("dimension name catalog lookup failed")
     return mapping.get(normalized, "")
 
 
@@ -438,6 +459,7 @@ _HIGH_RISK_GOVERNED_AUDIT_TYPES = {
     "progress_vs_nursing",
     "jyjc_vs_bcnursing",
     "syssvsscbc",
+    "orders_vs_progress_nursing",
 }
 
 _HIGH_RISK_SAFETY_CATEGORIES = {
@@ -459,6 +481,10 @@ _HIGH_RISK_SAFETY_CATEGORIES = {
     },
     "jyjc_vs_bcnursing": {"critical_diagnosis_basis"},
     "syssvsscbc": {"wrong_site_or_side", "wrong_procedure_or_implant"},
+    "orders_vs_progress_nursing": {
+        "allergy_medication", "high_alert_drug_conflict",
+        "life_support_or_critical_order_conflict",
+    },
 }
 
 _EMPTY_EVIDENCE_MARKERS = {
@@ -648,6 +674,27 @@ def _primary_text_missing(result: dict, source_text: str = "") -> bool:
         return False
 
 
+# V6 展示文本清洗：模型偶发把机器审计词泄入人话结论/说明。
+# 仅清洗以下展示键，绝不触碰 extra.high_gate / extra.issues 等机器审计结构。
+_DISPLAY_MACHINE_TERM_PATTERN = re.compile(
+    r"(?:high_eligible|safety_category|dimension_code"
+    r"|status\s*=\s*(?:warn|fail|pass|unknown)"
+    r"|alert_level\s*=\s*(?:red|yellow|blue|gray)"
+    r"|push_strategy|outcome_bucket)",
+    re.IGNORECASE,
+)
+
+
+def _sanitize_human_display_text(value: Any) -> str:
+    """剥离展示文本中偶发泄露的英文机器词并压缩多余空白。"""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    cleaned = _DISPLAY_MACHINE_TERM_PATTERN.sub(" ", text)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned
+
+
 def _post_process_result(result: dict, audit_type_code: str = "", source_text: str = ""):
     result["focus_items"] = _ensure_string_list(result.get("focus_items", []))
     result["dimensions"] = [dim for dim in result.get("dimensions", []) if dim.get("dimension") or dim.get("dimension_code")]
@@ -660,6 +707,8 @@ def _post_process_result(result: dict, audit_type_code: str = "", source_text: s
 
     high_risk_downgraded = False
     problem_dims_missing_note = False
+    # V6.1：双栏证据来源标签按审计类型取自唯一机器源目录（循环外取一次）
+    label_a, label_b = _catalog_evidence_labels(audit_type_code)
     for dim in result["dimensions"]:
         incoming_status = "unknown" if missing_primary_text else dim.get("status", "unknown")
         dim["status"] = _normalize_status(incoming_status)
@@ -681,6 +730,16 @@ def _post_process_result(result: dict, audit_type_code: str = "", source_text: s
         dim["closure_hours"] = _safe_int(dim.get("closure_hours", 0))
         dim["push_strategy"] = _normalize_push_strategy(dim.get("push_strategy", ""))
         dim["outcome_bucket"] = _normalize_outcome_bucket(dim.get("outcome_bucket", ""))
+        # V6.1：门控已写入的 extra.source_labels 原样保留；缺失时按目录补齐
+        # （未知审计类型回退通用文案）。extra 的机器审计结构（high_gate/issues）不动。
+        extra = dim.get("extra") if isinstance(dim.get("extra"), dict) else {}
+        if "source_labels" not in extra:
+            extra["source_labels"] = {"a": label_a, "b": label_b}
+        dim["extra"] = extra
+        # 展示文本清洗：剥离偶发泄露的机器词（仅展示键，不改机器审计结构）
+        dim["issue_summary"] = _sanitize_human_display_text(dim.get("issue_summary"))
+        dim["explanation"] = _sanitize_human_display_text(dim.get("explanation"))
+        dim["recommendation"] = _sanitize_human_display_text(dim.get("recommendation"))
         if not dim.get("severity") and dim.get("alert_level"):
             dim["severity"] = _alert_level_to_severity(dim["alert_level"])
         if audit_type_code == "admission_vs_first_progress":
@@ -700,6 +759,10 @@ def _post_process_result(result: dict, audit_type_code: str = "", source_text: s
 
     if problem_dims_missing_note:
         _append_parse_warning(result, "problem_dimension_missing_explanation")
+
+    # 总体展示文本同样剥离机器词；缺省结论兜底逻辑在其后，派生文本天然干净
+    result["overall_conclusion"] = _sanitize_human_display_text(result.get("overall_conclusion"))
+    result["overall_qc_summary"] = _sanitize_human_display_text(result.get("overall_qc_summary"))
 
     problem_dimensions = [
         dim for dim in result["dimensions"]

@@ -16,6 +16,7 @@ import json
 import logging
 import os
 import pathlib
+import re
 import threading
 import time
 from datetime import datetime, timedelta
@@ -26,16 +27,19 @@ import requests
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import update
-from sqlalchemy.orm import Session
+from sqlalchemy import or_, update
+from sqlalchemy.orm import Session, defer as orm_defer
 
 from app.database import get_db
-from app.models import User
+from app.models import AuditConclusion, AuditDimensionResult, PushLog, QCFeedback, QCFeedbackHistory, User
+from app.services.current_result_filter import apply_current_result_filter
 from app.timeliness.models import TLApproval, TLEvent, TLRule, TLScanRun
 from app.permissions import require_permission
 from app.schemas import LoginRequest, UserInfo
 from app.routers import timeliness as timeliness
 from app.routers import users as users_router
+from app.services.dept_visibility import visible_dept_names
+from app.services.qc_audit_catalog import evidence_labels, get_audit_spec
 from app.services.timeliness_access import timeliness_department_options, timeliness_visibility
 
 from app.auth import (
@@ -600,9 +604,29 @@ def mobile_overview(current_user: User = Depends(require_mobile_view),
 
     eq = visibility.apply(db.query(TLEvent), TLEvent.dept_code)
     eq = timeliness._filter_dept(eq, TLEvent.dept_code, db, current_user, event_dept)
-    in_hosp_overdue = eq.filter(TLEvent.status == "OVERDUE").count()
-    in_hosp_warning = eq.filter(TLEvent.status == "WARNING").count()
-    in_hosp_applying = eq.filter(TLEvent.status == "APPLYING").count()
+    # 065 WP-04 口径对齐：in_hospital 排除已出院冻结与僵尸在院行（与 events
+    # scope=in_hospital 同一 NOT LIKE 判定，短文本列零大 CLOB 触碰）。
+    discharged_marker = '%"patient_discharged": true%'
+    zombie_marker = '%"stale_zombie_admission": true%'
+    in_hosp_eq = eq.filter(
+        TLEvent.source_ref_json.notlike(discharged_marker),
+        TLEvent.source_ref_json.notlike(zombie_marker),
+    )
+    in_hosp_overdue = in_hosp_eq.filter(TLEvent.status == "OVERDUE").count()
+    in_hosp_warning = in_hosp_eq.filter(TLEvent.status == "WARNING").count()
+    in_hosp_applying = in_hosp_eq.filter(TLEvent.status == "APPLYING").count()
+    discharged_unclosed_overdue = eq.filter(
+        TLEvent.status == "OVERDUE",
+        TLEvent.source_ref_json.like(discharged_marker),
+    ).count()
+
+    # 手机端底部「AI 质控」Tab 红点角标：近 7 天可见科室高危未闭环数。
+    # 严守 Oracle CLOB 红线：PushLog 查询 defer 4 个大列；异常降级为 0。
+    try:
+        ai_qc_high_pending = _ai_qc_high_pending_count(db, current_user)
+    except Exception:  # noqa: BLE001 — 统计失败不拖垮总览
+        logger.exception("mobile overview ai_qc_high_pending 统计失败（降级为 0）")
+        ai_qc_high_pending = 0
 
     last_scan = (
         db.query(TLScanRun)
@@ -620,6 +644,8 @@ def mobile_overview(current_user: User = Depends(require_mobile_view),
         "in_hosp_overdue": int(in_hosp_overdue),
         "in_hosp_warning": int(in_hosp_warning),
         "in_hosp_applying": int(in_hosp_applying),
+        "discharged_unclosed_overdue": int(discharged_unclosed_overdue),
+        "ai_qc_high_pending": int(ai_qc_high_pending),
         "last_scan_at": last_scan.finished_at.isoformat() if last_scan and last_scan.finished_at else None,
         "jhemr_write_enabled": timeliness._jhemr_write_enabled(),
     }
@@ -806,26 +832,76 @@ def mobile_approve_approval(approval_id: int,
     return result
 
 
-# ---------- 在院实时预警/超时（Tab 2） ----------
+# ---------- 在院实时预警/超时（Tab 2；065 WP-04 scope/sort/友好时长） ----------
 
-def _remain_text(deadline: datetime | None, now: datetime) -> str:
+def _source_ref_flag(event: TLEvent, key: str) -> Any:
+    """解析事件 source_ref_json 顶层标记（损坏/为空返回 None，绝不抛错）。"""
+    try:
+        data = json.loads(event.source_ref_json or "{}")
+    except ValueError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    return data.get(key)
+
+
+def _source_ref_datetime(event: TLEvent, key: str) -> datetime | None:
+    raw = _source_ref_flag(event, key)
+    if raw in (None, ""):
+        return None
+    try:
+        return datetime.fromisoformat(str(raw))
+    except ValueError:
+        return None
+
+
+def _format_duration_text(minutes: float) -> str:
+    """友好时长：<60 分钟按分钟；1~48 小时按 1 位小数小时；≥48 小时按天+小时。"""
+    if minutes < 60:
+        return f"{int(minutes)} 分钟"
+    hours = minutes / 60.0
+    if hours < 48:
+        return f"{hours:.1f} 小时"
+    days = int(hours // 24)
+    rem_hours = int(round(hours - days * 24))
+    return f"{days} 天 {rem_hours} 小时"
+
+
+def _remain_text(deadline: datetime | None, now: datetime, *, frozen_at: datetime | None = None) -> str:
+    """友好超时/剩余时长（065 WP-04）。
+
+    - 已出院冻结事件传 ``frozen_at``（出院时刻）：时长停止按今天累加，按冻结
+      时刻计算并在文案后标注「（已出院）」；
+    - ``< 60 分钟`` → 分钟；``1~48 小时`` → 1 位小数小时；``≥ 48 小时`` →
+      「X 天 Y 小时」（绝不出现 ``25983.1 小时`` 类不可读时长）。
+    """
     if deadline is None:
         return ""
-    delta = deadline - now
+    reference = frozen_at or now
+    delta = deadline - reference
     seconds = delta.total_seconds()
     overdue = seconds < 0
     minutes = abs(seconds) / 60.0
-    if minutes >= 60:
-        text = f"{minutes / 60.0:.1f} 小时"
-    else:
-        text = f"{int(minutes)} 分钟"
-    return (f"已超时 {text}" if overdue else f"剩余 {text}")
+    text = _format_duration_text(minutes)
+    suffix = "（已出院）" if frozen_at is not None else ""
+    return (f"已超时 {text}{suffix}" if overdue else f"剩余 {text}{suffix}")
 
 
 def _event_mobile_fields(event: TLEvent, display: dict[str, dict[str, str]], now: datetime) -> dict[str, Any]:
     item = timeliness._event_dict(event, display)
     item["status_label"] = _EVENT_STATUS_LABELS.get(str(event.status or "").strip(), event.status)
-    item["remain_text"] = _remain_text(event.deadline, now)
+    discharged = _source_ref_flag(event, "patient_discharged") is True
+    discharge_dt = _source_ref_datetime(event, "discharge_date_time")
+    frozen_at = discharge_dt if discharged else None
+    item["remain_text"] = _remain_text(event.deadline, now, frozen_at=frozen_at)
+    t0_year = event.t0.year if event.t0 is not None else None
+    item["is_discharged"] = discharged
+    minutes_over = 0.0
+    if event.deadline is not None:
+        reference = frozen_at or now
+        minutes_over = max(0.0, (reference - event.deadline).total_seconds() / 60.0)
+    item["is_stale_long"] = minutes_over >= 30 * 24 * 60  # 超 30 天灰标「历史滞留」
+    item["admission_year_mismatch"] = bool(t0_year and t0_year != now.year)
     return item
 
 
@@ -844,12 +920,14 @@ def _event_matches_keyword(event: TLEvent, item: dict[str, Any], keyword: str) -
     return text in haystack
 
 
-@router.get("/api/mobile/timeliness/events", summary="手机端在院预警/超时列表（deadline 升序，受科室可见性约束）")
+@router.get("/api/mobile/timeliness/events", summary="手机端在院预警/超时列表（默认 scope=in_hospital 只看真正在院，sort=recent 最新超时优先）")
 def mobile_events(
     status: str = Query("OVERDUE", description="OVERDUE|WARNING|APPLYING|PENDING|ACTIVE_RISK"),
     dept: str | None = None,
     rule_code: str | None = None,
     keyword: str | None = None,
+    scope: str = Query("in_hospital", description="in_hospital|discharged_unclosed|all"),
+    sort: str = Query("recent", description="recent(最新超时优先)|oldest(旧排序；兼容 overdue 别名)"),
     page: int = Query(1, ge=1),
     limit: int = Query(20, ge=1, le=100),
     current_user: User = Depends(require_mobile_view),
@@ -874,17 +952,39 @@ def mobile_events(
             return {"total": 0, "page": page, "limit": limit, "items": []}
         query = query.filter(TLEvent.dept_code.in_(dept_codes))
 
+    # 065 WP-04 口径：in_hospital 排除已出院冻结与僵尸在院行（source_ref_json 短文本
+    # NOT LIKE 对 SQLite/Oracle 均兼容，不触碰大列）；discharged_unclosed 仅看已出院
+    # 未闭环历史项；all 兼容全量查账。
+    scope_text = str(scope or "in_hospital").strip().lower()
+    discharged_marker = '%"patient_discharged": true%'
+    zombie_marker = '%"stale_zombie_admission": true%'
+    if scope_text == "in_hospital":
+        query = query.filter(
+            TLEvent.source_ref_json.notlike(discharged_marker),
+            TLEvent.source_ref_json.notlike(zombie_marker),
+        )
+    elif scope_text == "discharged_unclosed":
+        query = query.filter(TLEvent.source_ref_json.like(discharged_marker))
+    elif scope_text != "all":
+        raise HTTPException(status_code=400, detail=f"invalid scope: {scope}")
+
+    # 排序：recent（默认）= 最新截止在前，把当前真正紧急的在院超时顶上首屏；
+    # oldest 保留旧 deadline 升序口径；overdue 为历史 H5 别名（WP-05R P2-6 前后端双保险）
+    sort_text = str(sort or "recent").strip().lower()
+    if sort_text in ("oldest", "overdue"):
+        order = (TLEvent.deadline.asc(), TLEvent.id.desc())
+    elif sort_text == "recent":
+        order = (TLEvent.deadline.desc(), TLEvent.id.desc())
+    else:
+        raise HTTPException(status_code=400, detail=f"invalid sort: {sort}")
+
     now = datetime.now()
     display = timeliness._display_maps(db)
     kw = str(keyword or "").strip()
     if kw:
-        rows = (
-            query.order_by(TLEvent.deadline.asc(), TLEvent.id.desc())
-            .limit(400)
-            .all()
-        )
-        display = {**display, "patient": timeliness._patient_name_map(
-            [(r.patient_id, str(r.visit_id)) for r in rows])}
+        rows = query.order_by(*order).limit(400).all()
+        display = {**display, "patient": _mobile_patient_name_map(
+            db, [(r.patient_id, str(r.visit_id)) for r in rows])}
         items = []
         for row in rows:
             item = _event_mobile_fields(row, display, now)
@@ -896,16 +996,46 @@ def mobile_events(
                 "items": items[offset:offset + limit]}
 
     total = query.count()
-    rows = (
-        query.order_by(TLEvent.deadline.asc(), TLEvent.id.desc())
-        .offset((page - 1) * limit)
-        .limit(limit)
-        .all()
-    )
-    display = {**display, "patient": timeliness._patient_name_map(
-        [(r.patient_id, str(r.visit_id)) for r in rows])}
+    rows = query.order_by(*order).offset((page - 1) * limit).limit(limit).all()
+    display = {**display, "patient": _mobile_patient_name_map(
+        db, [(r.patient_id, str(r.visit_id)) for r in rows])}
     return {"total": total, "page": page, "limit": limit,
             "items": [_event_mobile_fields(r, display, now) for r in rows]}
+
+
+def _mobile_patient_name_map(db: Session, pairs: list[tuple[str, str]]) -> dict[tuple[str, str], str]:
+    """V_QYBR 姓名映射 + jhemr.pat_master_index 兜底（065 WP-04 未登记姓名根治）。
+
+    V_QYBR 查不到的历史僵尸行回退 pat_master_index 批量补姓名；JHEMR 只读配置
+    缺失/缺权限/连接失败一律静默降级（绝不阻断列表主链路，离线单测零连库）。
+    """
+    base = timeliness._patient_name_map(pairs)
+    missing_ids = []
+    seen: set[str] = set()
+    for pid, _vid in pairs or ():
+        pid_text = str(pid or "").strip()
+        if pid_text and pid_text not in base and pid_text not in seen:
+            seen.add(pid_text)
+            missing_ids.append(pid_text)
+    if not missing_ids:
+        return base
+    try:
+        # 守卫：timeliness.jhemr_readonly 配置齐全才尝试兜底（离线/未配置环境零连库）
+        from app.timeliness.config import resolve_jhemr_readonly
+
+        resolve_jhemr_readonly((timeliness.load_config() or {}).get("timeliness"))
+        from app.timeliness import jhemr_reader
+
+        names = jhemr_reader.list_patient_names(missing_ids)
+    except Exception:  # noqa: BLE001 — 未配置/缺权限/连接失败一律静默降级
+        return base
+    for pid, vid in pairs or ():
+        pid_text = str(pid or "").strip()
+        if pid_text and not str(base.get((pid_text, str(vid))) or "").strip():
+            name = str(names.get(pid_text) or "").strip()
+            if name:
+                base[(pid_text, str(vid))] = name
+    return base
 
 
 @router.get("/api/mobile/timeliness/events/{event_id}", summary="手机端事件详情（委托电脑端同款：状态历史+动作留痕+中文标签）")
@@ -1209,3 +1339,612 @@ def check_ip_login_rate_limit(ip: str) -> None:
 def reset_ip_login_rate_limit() -> None:
     with _ip_login_lock:
         _ip_login_attempts.clear()
+
+# ---------- 手机端「AI 质控」只读与轻量闭环（065 WP-04；/api/mobile/timeliness/ai-qc/*） ----------
+# 复用 :3000 Nginx 与外网前置机既有代理白名单，零新增代理改造；科室数据隔离与
+# PC 端 data_scope 统一；PushLog 查询严守 Oracle CLOB 红线（defer 4 个大列）。
+
+_AI_QC_SEVERITY_LABELS = {"high": "高危", "medium": "中危", "low": "低危"}
+_AI_QC_FEEDBACK_LABELS = {
+    "pending": "待处理",
+    "acknowledged": "已知晓",
+    "rectified": "已整改",
+    "closed": "已关闭",
+}
+_AI_QC_SEVERITY_RANK = {"high": 0, "medium": 1, "low": 2}
+# 与后端 dify_schema_parser._sanitize_human_display_text 同族的展示机器词清理
+_AI_QC_MACHINE_TERM_RE = re.compile(
+    r"(?:high_eligible|safety_category|dimension_code"
+    r"|status\s*=\s*(?:warn|fail|pass|unknown)"
+    r"|alert_level\s*=\s*(?:red|yellow|blue|gray)"
+    r"|push_strategy|outcome_bucket)",
+    re.IGNORECASE,
+)
+
+# MED_PUSH_LOG 4 个大 CLOB 列（列表/统计聚合严禁加载，PROMPT-00 §2.4 红线）
+_AI_QC_CLOB_DEFERS = (
+    orm_defer(PushLog.ai_result),
+    orm_defer(PushLog.request_json),
+    orm_defer(PushLog.response_json),
+    orm_defer(PushLog.mr_text),
+)
+
+
+def _audit_type_display_name(code: str) -> str:
+    """按 audit_type_code 解析中文名（唯一机器源目录；未知回退原编码）。"""
+    key = str(code or "").strip()
+    if not key:
+        return ""
+    spec = get_audit_spec(key)
+    if spec and str(spec.get("name") or "").strip():
+        return str(spec["name"]).strip()
+    return key
+
+
+def _clean_ai_text(value: Any) -> str:
+    """人话清洗：剥离偶发泄露的英文机器词并压缩空白。"""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    cleaned = _AI_QC_MACHINE_TERM_RE.sub(" ", text)
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def _mobile_ai_qc_dept_names(db: Session, current_user: User) -> list[str] | None:
+    """AI 质控接口的科室可见范围（None=全院；list=授权科室名；[]=无权限 fail-closed）。
+
+    HIS 虚拟身份仅看本人所属科室（dept_name），无科室名时返回 [] 绝不越权看全院；
+    其余账号复用 visible_dept_names（与 PC 端 data_scope 100% 统一）。
+    """
+    if _is_his_virtual(current_user):
+        dept_name = str(getattr(current_user, "his_dept_name", "") or "").strip()
+        return [dept_name] if dept_name else []
+    return visible_dept_names(db, current_user)
+
+
+def _apply_ai_qc_dept_filter(query, names: list[str] | None):
+    if names is None:
+        return query
+    if not names:
+        # 无可见科室：强制空结果（id IN () 不合法，用恒假条件）
+        return query.filter(PushLog.id < 0)
+    # WP-05R P1-3：回填冗余列 discharge_dept 兼容（新列命中 OR（历史行旧 dept 逻辑））
+    return query.filter(or_(PushLog.dept.in_(names), PushLog.discharge_dept.in_(names)))
+
+
+def _push_log_in_visible_depts(row: PushLog, names: list[str] | None) -> bool:
+    """单条 PushLog 科室越权校验（dept 或回填 discharge_dept 任一命中即可见）。"""
+    if names is None:
+        return True
+    if str(row.dept or "").strip() in names:
+        return True
+    return str(row.discharge_dept or "").strip() in names
+
+
+# WP-05R P1-4：AI 质控反馈闭环写权限集合（与 PC 端反馈权限同口径）。
+# 全院同步的 2,380 名员工默认只读 timeliness_reader（仅 timeliness_view），
+# 严禁纯只读身份把高危质控标为已整改/关闭并抑制推送。
+_AI_QC_FEEDBACK_PERMS = {
+    "create_feedback", "edit_feedback", "approve_feedback",
+    "timeliness_admin", "timeliness_approve",
+}
+
+
+def _can_submit_ai_qc_feedback(db: Session, current_user: User) -> bool:
+    """是否具备 AI 质控反馈闭环写权限（HIS 虚拟身份与纯只读角色一律拒绝）。"""
+    if _is_his_virtual(current_user):
+        return False
+    role_name = _get_user_role(current_user.id, db)
+    if role_name == "admin":
+        return True
+    user_perms = set(_get_user_permissions_list(current_user.id, db) or [])
+    return bool(user_perms & _AI_QC_FEEDBACK_PERMS)
+
+
+def _ai_qc_high_pending_count(db: Session, current_user: User) -> int:
+    """近 7 天可见科室 AI 质控高危未闭环数（overview 红点角标；CLOB 已 defer）。"""
+    names = _mobile_ai_qc_dept_names(db, current_user)
+    if names is not None and not names:
+        return 0
+    week_ago = datetime.now() - timedelta(days=7)
+    query = db.query(PushLog.id).options(*_AI_QC_CLOB_DEFERS).filter(
+        PushLog.status == "success",
+        PushLog.severity == "high",
+        PushLog.push_time >= week_ago,
+    )
+    query = apply_current_result_filter(query)
+    query = _apply_ai_qc_dept_filter(query, names)
+    closed = (
+        db.query(QCFeedback.push_log_id)
+        .filter(QCFeedback.status.in_(["rectified", "closed"]))
+        .subquery()
+    )
+    return int(query.filter(~PushLog.id.in_(db.query(closed))).count())
+
+
+def _latest_feedback_map(db: Session, push_log_ids: list[int]) -> dict[int, str]:
+    """push_log_id → 最新闭环状态（QCFeedback 最新一条；无反馈=pending）。"""
+    result: dict[int, str] = {}
+    if not push_log_ids:
+        return result
+    rows = (
+        db.query(QCFeedback.push_log_id, QCFeedback.status, QCFeedback.id)
+        .filter(QCFeedback.push_log_id.in_(push_log_ids), QCFeedback.status != "deleted")
+        .order_by(QCFeedback.push_log_id, QCFeedback.id)
+        .all()
+    )
+    for row in rows:
+        result[row.push_log_id] = str(row.status or "pending")
+    return result
+
+
+@router.get("/api/mobile/timeliness/ai-qc/summary", summary="手机端 AI 质控汇总（近 N 天可见科室；CLOB 已 defer）")
+def mobile_ai_qc_summary(
+    days: int = Query(7, ge=1, le=90),
+    dept: str | None = None,
+    current_user: User = Depends(require_mobile_view),
+    db: Session = Depends(get_db),
+):
+    names = _mobile_ai_qc_dept_names(db, current_user)
+    if dept is not None and str(dept).strip():
+        if names is None:
+            names = [str(dept).strip()]
+        else:
+            names = [n for n in names if n == str(dept).strip()] if str(dept).strip() in names else ["__no_match__"]
+    if names is not None and not names:
+        return {"high_patients": 0, "medium_patients": 0, "low_patients": 0, "total_patients": 0,
+                "pending_feedback_count": 0, "rectified_count": 0, "by_audit_type": []}
+    start = datetime.now() - timedelta(days=int(days))
+    query = db.query(PushLog).options(*_AI_QC_CLOB_DEFERS).filter(
+        PushLog.status == "success",
+        PushLog.push_time >= start,
+    )
+    query = apply_current_result_filter(query)
+    query = _apply_ai_qc_dept_filter(query, names)
+    rows = query.all()  # 已 defer 4 CLOB，仅短列加载
+
+    # 患者级聚合：(pid, vid) → 最高 severity（及其最新 log id）；类型级：(pid, code) → 最高 severity
+    best_by_patient: dict[tuple[str, str], str] = {}
+    best_log_by_patient: dict[tuple[str, str], int] = {}
+    best_by_type: dict[tuple[str, str], str] = {}
+    type_names: dict[str, str] = {}
+    for row in rows:
+        rank_new = _AI_QC_SEVERITY_RANK.get(str(row.severity or "").lower(), 9)
+        severity = str(row.severity or "").lower()
+        pkey = (str(row.patient_id or ""), str(row.visit_number or ""))
+        tkey = (str(row.patient_id or ""), str(row.audit_type_code or ""))
+        code_key = str(row.audit_type_code or "")
+        type_names.setdefault(code_key, _audit_type_display_name(code_key))
+        rank_old = _AI_QC_SEVERITY_RANK.get(best_by_patient.get(pkey, ""), 9)
+        if rank_new < rank_old:
+            best_by_patient[pkey] = severity
+            best_log_by_patient[pkey] = row.id
+        rank_old_t = _AI_QC_SEVERITY_RANK.get(best_by_type.get(tkey, ""), 9)
+        if rank_new < rank_old_t:
+            best_by_type[tkey] = severity
+
+    counts = {"high": 0, "medium": 0, "low": 0}
+    for severity in best_by_patient.values():
+        if severity in counts:
+            counts[severity] += 1
+    by_type: dict[str, dict[str, int]] = {}
+    for (_pid, code), severity in best_by_type.items():
+        bucket = by_type.setdefault(code, {"high": 0, "medium": 0, "low": 0, "total": 0})
+        if severity in bucket:
+            bucket[severity] += 1
+        bucket["total"] += 1
+    # 待闭环 = 高/中危患者最新 log 未闭环（非 rectified/closed）；已整改 = 已整改患者数
+    feedback_map = _latest_feedback_map(db, sorted(best_log_by_patient.values()))
+    pending_feedback_count = 0
+    rectified_count = 0
+    for pkey, severity in best_by_patient.items():
+        status_text = feedback_map.get(best_log_by_patient.get(pkey, 0), "pending")
+        if status_text == "rectified":
+            rectified_count += 1
+        if severity in ("high", "medium") and status_text not in ("rectified", "closed"):
+            pending_feedback_count += 1
+    return {
+        "high_patients": counts["high"],
+        "medium_patients": counts["medium"],
+        "low_patients": counts["low"],
+        "total_patients": len(best_by_patient),
+        "pending_feedback_count": int(pending_feedback_count),
+        "rectified_count": int(rectified_count),
+        "by_audit_type": [
+            {"code": code, "name": type_names.get(code, code), **bucket}
+            for code, bucket in sorted(by_type.items())
+        ],
+    }
+
+@router.get("/api/mobile/timeliness/ai-qc/patients", summary="手机端 AI 质控患者列表（按最新结果聚合，风险优先排序；CLOB 已 defer）")
+def mobile_ai_qc_patients(
+    severity: str = Query("focus", description="focus(高+中危)|high|medium|low|all"),
+    audit_type_code: str | None = None,
+    dept: str | None = None,
+    keyword: str | None = None,
+    days: int = Query(30, ge=1, le=180),
+    page: int = Query(1, ge=1),
+    limit: int = Query(20, ge=1, le=50),
+    current_user: User = Depends(require_mobile_view),
+    db: Session = Depends(get_db),
+):
+    names = _mobile_ai_qc_dept_names(db, current_user)
+    if dept is not None and str(dept).strip():
+        if names is None:
+            names = [str(dept).strip()]
+        else:
+            names = [n for n in names if n == str(dept).strip()] if str(dept).strip() in names else ["__no_match__"]
+    if names is not None and not names:
+        return {"total": 0, "page": page, "limit": limit, "items": []}
+    start = datetime.now() - timedelta(days=int(days))
+    query = db.query(PushLog).options(*_AI_QC_CLOB_DEFERS).filter(
+        PushLog.status == "success",
+        PushLog.push_time >= start,
+    )
+    query = apply_current_result_filter(query)
+    query = _apply_ai_qc_dept_filter(query, names)
+    if audit_type_code and str(audit_type_code).strip():
+        query = query.filter(PushLog.audit_type_code == str(audit_type_code).strip())
+    rows = query.all()  # 已 defer 4 CLOB
+
+    severity_text = str(severity or "focus").strip().lower()
+    if severity_text not in ("focus", "high", "medium", "low", "all"):
+        raise HTTPException(status_code=400, detail=f"invalid severity: {severity}")
+
+    # 聚合最新一次有效质控结果（同患者同次数取最高风险；同风险取最新）
+    best: dict[tuple[str, str], dict[str, Any]] = {}
+    for row in rows:
+        pkey = (str(row.patient_id or ""), str(row.visit_number or ""))
+        sev = str(row.severity or "").lower()
+        rank = _AI_QC_SEVERITY_RANK.get(sev, 9)
+        current = best.get(pkey)
+        push_time = row.push_time or datetime.min
+        if current is None:
+            best[pkey] = {"row": row, "rank": rank, "types": {}}
+        elif rank < current["rank"] or (
+            rank == current["rank"] and push_time > (current["row"].push_time or datetime.min)
+        ):
+            current.update({"row": row, "rank": rank})
+        type_key = str(row.audit_type_code or "")
+        type_entry = best[pkey]["types"].setdefault(type_key, {"code": type_key, "name": "", "severity": ""})
+        type_entry["name"] = _audit_type_display_name(type_key)
+        type_rank = _AI_QC_SEVERITY_RANK.get(str(type_entry["severity"] or "").lower(), 9)
+        if rank < type_rank:
+            type_entry["severity"] = sev
+
+    if severity_text == "focus":
+        candidates = [v for v in best.values() if v["rank"] in (0, 1)]
+    elif severity_text == "all":
+        candidates = list(best.values())
+    else:
+        wanted_rank = _AI_QC_SEVERITY_RANK.get(severity_text, 9)
+        candidates = [v for v in best.values() if v["rank"] == wanted_rank]
+
+    kw = str(keyword or "").strip().lower()
+    feedback_map = _latest_feedback_map(db, [v["row"].id for v in candidates])
+    items: list[dict[str, Any]] = []
+    for entry in candidates:
+        row = entry["row"]
+        patient_name = str(row.patient_name or "").strip()
+        if kw and kw not in " ".join([str(row.patient_id or ""), patient_name, str(row.admission_no or "")]).lower():
+            continue
+        sev = str(row.severity or "").lower()
+        feedback_status = feedback_map.get(row.id, "pending")
+        items.append({
+            "patient_id": str(row.patient_id or ""),
+            "visit_number": str(row.visit_number or ""),
+            "patient_name": patient_name,
+            "admission_no": str(row.admission_no or ""),
+            "dept": str(row.dept or ""),
+            "severity": sev,
+            "severity_label": _AI_QC_SEVERITY_LABELS.get(sev, sev),
+            "latest_push_time": (row.push_time.isoformat(timespec="seconds") if row.push_time else ""),
+            "overall_conclusion": _clean_ai_text(_ai_qc_latest_conclusion(db, row.id)),
+            "audit_types": [
+                {"code": t["code"], "name": t["name"], "severity": t["severity"]}
+                for t in sorted(entry["types"].values(), key=lambda x: _AI_QC_SEVERITY_RANK.get(x["severity"], 9))
+            ],
+            "issue_count": len(entry["types"]),
+            "feedback_status": feedback_status,
+            "feedback_status_label": _AI_QC_FEEDBACK_LABELS.get(feedback_status, feedback_status),
+        })
+    # 排序：风险最高优先（high>medium>low）+ push_time DESC（稳定两步排序）
+    items.sort(key=lambda i: i["latest_push_time"] or "", reverse=True)
+    items.sort(key=lambda i: _AI_QC_SEVERITY_RANK.get(i["severity"], 9))
+    total = len(items)
+    offset = (page - 1) * limit
+    return {"total": total, "page": page, "limit": limit, "items": items[offset:offset + limit]}
+
+
+def _ai_qc_latest_conclusion(db: Session, push_log_id: int) -> str:
+    """取该 log 的总体结论（AuditConclusion 短文本列；异常降级空串）。"""
+    try:
+        row = (
+            db.query(AuditConclusion.overall_conclusion)
+            .filter(AuditConclusion.push_log_id == push_log_id)
+            .first()
+        )
+        return str(row[0] or "") if row else ""
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+@router.get("/api/mobile/timeliness/ai-qc/patients/{patient_id}", summary="手机端 AI 质控患者详情（科室越权 403；issues 高危优先）")
+def mobile_ai_qc_patient_detail(
+    patient_id: str,
+    visit_number: str | None = Query(None),
+    current_user: User = Depends(require_mobile_view),
+    db: Session = Depends(get_db),
+):
+    names = _mobile_ai_qc_dept_names(db, current_user)
+    query = (
+        db.query(PushLog)
+        .options(*_AI_QC_CLOB_DEFERS)
+        .filter(PushLog.status == "success", PushLog.patient_id == str(patient_id).strip())
+    )
+    query = apply_current_result_filter(query)
+    if visit_number and str(visit_number).strip():
+        query = query.filter(PushLog.visit_number == str(visit_number).strip())
+    rows = query.order_by(PushLog.push_time.desc(), PushLog.id.desc()).all()
+    if not rows:
+        raise HTTPException(status_code=404, detail="patient qc record not found")
+    # 科室越权防护：任一记录科室在可见范围外即 403（防跨科遍历；discharge_dept 兼容）
+    for row in rows:
+        if names is not None and not _push_log_in_visible_depts(row, names):
+            raise HTTPException(status_code=403, detail="patient outside your visible departments")
+
+    feedback_map = _latest_feedback_map(db, [row.id for row in rows])
+    high_count = sum(1 for r in rows if str(r.severity or "").lower() == "high")
+    medium_count = sum(1 for r in rows if str(r.severity or "").lower() == "medium")
+    low_count = sum(1 for r in rows if str(r.severity or "").lower() == "low")
+    latest = rows[0]
+    conclusions = (
+        db.query(AuditConclusion)
+        .filter(AuditConclusion.push_log_id.in_([r.id for r in rows]))
+        .all()
+    )
+    conclusion_by_log = {c.push_log_id: c for c in conclusions}
+
+    def _conclusion_text(candidate) -> str:
+        if candidate is None:
+            return ""
+        return _clean_ai_text(candidate.overall_conclusion)
+
+    overall = _conclusion_text(conclusion_by_log.get(latest.id)) or next(
+        (text for text in (_conclusion_text(c) for c in conclusions) if text), ""
+    )
+
+    dimensions = (
+        db.query(AuditDimensionResult)
+        .filter(AuditDimensionResult.push_log_id.in_([r.id for r in rows]))
+        .all()
+    )
+    log_by_id = {row.id: row for row in rows}
+    issues: list[dict[str, Any]] = []
+    for dim in dimensions:
+        log_row = log_by_id[dim.push_log_id]
+        severity = str(dim.severity or "").lower()
+        source_labels: dict[str, Any] = {}
+        try:
+            extra_data = json.loads(dim.extra_json or "{}")
+            if isinstance(extra_data, dict):
+                source_labels = extra_data.get("source_labels") or {}
+        except ValueError:
+            source_labels = {}
+        label_a, label_b = evidence_labels(str(log_row.audit_type_code or ""))
+        left_label = str(source_labels.get("a") or label_a)
+        right_label = str(source_labels.get("b") or label_b)
+        feedback_status = feedback_map.get(dim.push_log_id, "pending")
+        from app.services.audit_result_mapper import extract_dimension_evidence
+        med_ev, nur_ev = extract_dimension_evidence(
+            dim.medical_evidence_json,
+            dim.nursing_evidence_json,
+            getattr(dim, "extra_json", None),
+        )
+        issues.append({
+            "push_log_id": dim.push_log_id,
+            "audit_type_code": str(log_row.audit_type_code or ""),
+            "audit_type_name": _audit_type_display_name(str(log_row.audit_type_code or "")),
+            "dimension_code": str(dim.dimension_code or ""),
+            "dimension_name": str(dim.dimension or dim.dimension_code or ""),
+            "status": str(dim.status or ""),
+            "severity": severity,
+            "severity_label": _AI_QC_SEVERITY_LABELS.get(severity, severity),
+            "issue_summary": _clean_ai_text(dim.issue_summary or dim.explanation),
+            "recommendation": _clean_ai_text(dim.recommendation),
+            "source_a_label": left_label,
+            "source_b_label": right_label,
+            "medical_evidence": med_ev,
+            "nursing_evidence": nur_ev,
+            "feedback_status": feedback_status,
+            "feedback_status_label": _AI_QC_FEEDBACK_LABELS.get(feedback_status, feedback_status),
+        })
+    issues.sort(key=lambda i: _AI_QC_SEVERITY_RANK.get(i["severity"], 9))
+
+    return {
+        "patient": {
+            "patient_id": str(latest.patient_id or ""),
+            "visit_number": str(latest.visit_number or ""),
+            "patient_name": str(latest.patient_name or ""),
+            "admission_no": str(latest.admission_no or ""),
+            "dept": str(latest.dept or ""),
+            "doctor_name": "",
+        },
+        "summary": {
+            "high_count": high_count,
+            "medium_count": medium_count,
+            "low_count": low_count,
+            "overall_conclusion": overall,
+            "overall_qc_summary": overall,
+        },
+        "issues": issues,
+        "can_feedback": _can_submit_ai_qc_feedback(db, current_user),
+    }
+
+
+def _parse_evidence_list(raw: str) -> list[str]:
+    """证据 JSON 数组解析（损坏降级空列表）。"""
+    try:
+        data = json.loads(raw or "[]")
+    except ValueError:
+        return []
+    if isinstance(data, list):
+        return [str(item).strip() for item in data if str(item).strip()]
+    if isinstance(data, str) and data.strip():
+        return [data.strip()]
+    return []
+
+
+class MobileAiQcFeedbackRequest(BaseModel):
+    push_log_id: int = Field(..., ge=1)
+    action: str = Field(..., description="acknowledged|rectified|closed")
+    reason: str = Field(default="", max_length=500)
+
+
+@router.post("/api/mobile/timeliness/ai-qc/feedback", summary="手机端 AI 质控轻量闭环（需反馈/审批写权限；科室越权 403）")
+def mobile_ai_qc_feedback(
+    body: MobileAiQcFeedbackRequest,
+    current_user: User = Depends(require_mobile_view),
+    db: Session = Depends(get_db),
+):
+    if _is_his_virtual(current_user):
+        raise HTTPException(status_code=403, detail="HIS virtual identity is read-only")
+    if not _can_submit_ai_qc_feedback(db, current_user):
+        # WP-05R P1-4：纯只读 timeliness_reader（仅 timeliness_view）禁止提交反馈闭环
+        raise HTTPException(status_code=403, detail="requires feedback or timeliness approve permission")
+    action = str(body.action or "").strip().lower()
+    if action not in ("acknowledged", "rectified", "closed"):
+        raise HTTPException(status_code=400, detail=f"invalid action: {body.action}")
+    log = (
+        db.query(PushLog)
+        .options(*_AI_QC_CLOB_DEFERS)
+        .filter(PushLog.id == int(body.push_log_id))
+        .first()
+    )
+    if not log:
+        raise HTTPException(status_code=404, detail="push log not found")
+    names = _mobile_ai_qc_dept_names(db, current_user)
+    row_dept = str(log.dept or "").strip()
+    if names is not None and not _push_log_in_visible_depts(log, names):
+        raise HTTPException(status_code=403, detail="push log outside your visible departments")
+
+    now = datetime.now()
+    feedback = (
+        db.query(QCFeedback)
+        .filter(QCFeedback.push_log_id == log.id, QCFeedback.status != "deleted")
+        .order_by(QCFeedback.id.desc())
+        .first()
+    )
+    old_status = feedback.status if feedback else None
+
+    recheck_queued = False
+    recheck_status = ""
+    if action == "rectified":
+        # ==== 068 WP01：统一走高危整改状态机 ====
+        # 开关关闭/中低危：既有直闭环行为零回归；高危且开关开启：转定向 AI 复核队列。
+        from app.config import load_config
+        from app.services.high_risk_recheck_policy import (
+            handle_feedback_rectification_claim,
+            get_recheck_status_label,
+        )
+
+        if feedback is None:
+            dept_id = None
+            if row_dept:
+                from app.models import Department as _Dept
+
+                dept_row = db.query(_Dept).filter(_Dept.name == row_dept).first()
+                dept_id = dept_row.id if dept_row else None
+            if dept_id is None:
+                dept_id = current_user.dept_id
+            if dept_id is None:
+                raise HTTPException(status_code=409, detail="cannot resolve department for feedback")
+            feedback = QCFeedback(
+                push_log_id=log.id,
+                dept_id=dept_id,
+                severity=log.severity or "medium",
+                status="pending",
+                feedback_text=str(body.reason or "").strip(),
+                is_viewed=True,
+                viewed_at=now,
+                view_count=1,
+                suppress_ai_push=False,
+                created_by=current_user.id,
+            )
+            db.add(feedback)
+            db.flush()
+        result = handle_feedback_rectification_claim(
+            db,
+            feedback=feedback,
+            push_log=log,
+            rectification_text=str(body.reason or "").strip() or "已整改",
+            actor_user_id=current_user.id,
+            actor_name=str(getattr(current_user, "username", "") or current_user.id),
+            config=load_config(),
+            history_reason="手机端 AI 质控闭环：rectified",
+        )
+        feedback.is_viewed = True
+        feedback.viewed_at = now
+        feedback.view_count = (feedback.view_count or 0) + 1
+        feedback.updated_at = now
+        recheck_queued = bool(result["recheck_queued"])
+        recheck_status = str(result["recheck_status"] or "")
+    elif feedback is None:
+        dept_id = None
+        if row_dept:
+            from app.models import Department as _Dept
+
+            dept_row = db.query(_Dept).filter(_Dept.name == row_dept).first()
+            dept_id = dept_row.id if dept_row else None
+        if dept_id is None:
+            dept_id = current_user.dept_id
+        if dept_id is None:
+            raise HTTPException(status_code=409, detail="cannot resolve department for feedback")
+        feedback = QCFeedback(
+            push_log_id=log.id,
+            dept_id=dept_id,
+            severity=log.severity or "medium",
+            status=action,
+            feedback_text=str(body.reason or "").strip(),
+            is_viewed=True,
+            viewed_at=now,
+            view_count=1,
+            suppress_ai_push=(action in ("acknowledged", "rectified")),
+            rectification_text=str(body.reason or "").strip() if action == "rectified" else "",
+            rectification_date=now if action == "rectified" else None,
+            created_by=current_user.id,
+        )
+        db.add(feedback)
+        db.flush()
+    else:
+        feedback.status = action
+        feedback.feedback_text = str(body.reason or "").strip() or feedback.feedback_text
+        feedback.suppress_ai_push = (action == "acknowledged")
+        feedback.is_viewed = True
+        feedback.viewed_at = now
+        feedback.view_count = (feedback.view_count or 0) + 1
+        feedback.updated_at = now
+        if action == "rectified":
+            feedback.suppress_ai_push = True
+            feedback.rectification_text = str(body.reason or "").strip() or "已整改"
+            feedback.rectification_date = now
+    if old_status != feedback.status and action != "rectified":
+        # rectified 的状态历史已由 handle_feedback_rectification_claim 统一写入，避免双写。
+        db.add(QCFeedbackHistory(
+            feedback_id=feedback.id,
+            old_status=old_status,
+            new_status=feedback.status,
+            changed_by=current_user.id,
+            change_reason=f"手机端 AI 质控闭环：{action}",
+        ))
+    db.commit()
+    final_status = str(feedback.recheck_status or "") if recheck_queued else feedback.status
+    status_label = get_recheck_status_label(final_status) if recheck_queued else _AI_QC_FEEDBACK_LABELS.get(final_status, final_status)
+    return {
+        "ok": True,
+        "status": final_status,
+        "status_label": status_label,
+        "recheck_queued": recheck_queued,
+        "recheck_status": final_status if recheck_queued else "",
+        "recheck_status_label": status_label if recheck_queued else "",
+    }

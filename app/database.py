@@ -390,6 +390,16 @@ def _verify_required_schema():
         "qc_feedback": {
             "is_viewed", "viewed_at", "view_count", "rectification_clicked",
             "rectification_clicked_at", "suppress_ai_push",
+            # 068 WP01：高危整改复核状态机字段
+            "recheck_required", "recheck_status", "source_edit_detected_at",
+            "source_content_hash", "recheck_push_log_id", "recheck_attempts", "last_recheck_at",
+        },
+        # 068 WP01：高危定向 AI 复跑任务表（表由 create_all 自动建；此处校验必选列防迁移静默失败）
+        "qc_recheck_job": {
+            "feedback_id", "original_push_log_id", "new_push_log_id", "patient_id", "visit_number",
+            "audit_type_code", "trigger_source", "status", "before_severity", "after_severity",
+            "before_content_hash", "after_content_hash", "emr_last_modify_at", "eligible_after",
+            "error_message", "created_by", "created_at", "started_at", "finished_at",
         },
         "scheduler_history": {
             "audit_type_code", "audit_run_mode", "error_code", "error_msg",
@@ -927,6 +937,14 @@ def _migrate_qc_feedback_columns():
         ("rectification_clicked", "BOOLEAN DEFAULT 0"),
         ("rectification_clicked_at", "DATETIME"),
         ("suppress_ai_push", "BOOLEAN DEFAULT 0"),
+        # 068 WP01：高危整改复核状态机字段
+        ("recheck_required", "BOOLEAN DEFAULT 0"),
+        ("recheck_status", "VARCHAR(32) DEFAULT ''"),
+        ("source_edit_detected_at", "DATETIME"),
+        ("source_content_hash", "VARCHAR(64) DEFAULT ''"),
+        ("recheck_push_log_id", "INTEGER"),
+        ("recheck_attempts", "INTEGER DEFAULT 0"),
+        ("last_recheck_at", "DATETIME"),
     ]
 
     errors = []
@@ -941,6 +959,9 @@ def _migrate_qc_feedback_columns():
                     continue
                 logger.error("qc_feedback.%s 字段迁移失败: %s", col_name, exc, exc_info=True)
                 errors.append(f"qc_feedback.{col_name}: {exc}")
+        # 068 WP01：复核状态筛选高频，老库补齐索引（新库由 create_all 建）
+        conn.execute(text("CREATE INDEX IF NOT EXISTS idx_qc_feedback_recheck_required ON qc_feedback(recheck_required)"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS idx_qc_feedback_recheck_status ON qc_feedback(recheck_status)"))
 
     if errors:
         raise RuntimeError(f"SQLite qc_feedback 字段迁移失败: {' | '.join(errors)}")
@@ -1052,6 +1073,14 @@ def _migrate_oracle_alert_columns():
             ("RECTIFICATION_CLICKED", "NUMBER(1) DEFAULT 0"),
             ("RECTIFICATION_CLICKED_AT", "TIMESTAMP NULL"),
             ("SUPPRESS_AI_PUSH", "NUMBER(1) DEFAULT 0"),
+            # 068 WP01：高危整改复核状态机字段
+            ("RECHECK_REQUIRED", "NUMBER(1) DEFAULT 0"),
+            ("RECHECK_STATUS", "VARCHAR2(32) DEFAULT ''"),
+            ("SOURCE_EDIT_DETECTED_AT", "TIMESTAMP NULL"),
+            ("SOURCE_CONTENT_HASH", "VARCHAR2(64) DEFAULT ''"),
+            ("RECHECK_PUSH_LOG_ID", "NUMBER(10)"),
+            ("RECHECK_ATTEMPTS", "NUMBER(10) DEFAULT 0"),
+            ("LAST_RECHECK_AT", "TIMESTAMP NULL"),
         ]),
         ("MED_SCHEDULER_HISTORY", [
             ("AUDIT_TYPE_CODE", "VARCHAR2(64) DEFAULT ''"),

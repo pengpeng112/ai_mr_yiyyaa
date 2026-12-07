@@ -17,6 +17,7 @@ from app.services.lab_exam_payload_builder import (
     build_lab_exam_progress_nursing_payload,
     build_lab_exam_structured_progress_nursing_payload,
 )
+from app.services.orders_payload_builder import build_orders_progress_nursing_payload
 from app.services.payload_builder import build_dify_mr_text, build_dify_payload
 
 if TYPE_CHECKING:
@@ -356,6 +357,7 @@ def compose(
         "admission_first_progress": _build_admission_first_progress_payload,
         "surgery_chain": _build_surgery_chain_payload,
         "discharge_frontpage": _build_discharge_frontpage_payload,
+        "orders_progress_nursing": build_orders_progress_nursing_payload,
     }
     for name, handler in defaults.items():
         if not has_builder(name):

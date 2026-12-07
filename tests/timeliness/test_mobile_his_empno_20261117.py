@@ -42,9 +42,10 @@ def test_h5_js_mounts_vue_app():
 
 
 def test_html_cache_param_bumped_for_mount_fix():
+    """2026-11-25 WP-05 换行根治改版后同步升级缓存版本（防静态资源缓存撕裂）。"""
     html = (pathlib.Path(__file__).resolve().parents[2]
             / "static" / "templates" / "mobile" / "timeliness_h5.html").read_text("utf-8")
-    assert "timeliness_h5.js?v=20261118b" in html
+    assert "timeliness_h5.js?v=20261203a" in html  # 068 WP04 同步递增（PROMPT S2 强制 ?v= 升级）
 
 
 def test_h5_js_spin_forever_guards():

@@ -14,6 +14,7 @@ SKIP_REASON_LABELS = {
     "empty_both_sides": "检验检查和病程护理均为空",
     "empty_primary": "主数据源为空",
     "empty_frontpage": "首页/手术数据为空",
+    "empty_key_orders": "无重点临床医嘱",
 }
 
 
@@ -62,6 +63,18 @@ def _check_frontpage_bundle(bundle: PatientBundle) -> str:
     return ""
 
 
+def _check_orders_bundle(bundle: PatientBundle) -> str:
+    """orders_progress_nursing 的跳过判断：医嘱必需，progress/nursing 至少一侧。"""
+    sources = getattr(bundle, "sources", {}) or {}
+    has_orders = bool(sources.get("orders"))
+    has_progress_or_nursing = bool(sources.get("progress")) or bool(sources.get("nursing"))
+    if not has_orders:
+        return "empty_key_orders"
+    if not has_progress_or_nursing:
+        return "empty_progress_nursing"
+    return ""
+
+
 def summarize_bundles(
     audit_type,
     bundles: list[PatientBundle],
@@ -105,6 +118,8 @@ def summarize_bundles(
             skip_reason = _check_legacy_bundle(bundle)
         elif builder == "frontpage_surgery_first_progress":
             skip_reason = _check_frontpage_bundle(bundle)
+        elif builder == "orders_progress_nursing":
+            skip_reason = _check_orders_bundle(bundle)
         else:
             # 未知 builder：只做基础统计，不轻易标记跳过
             skip_reason = ""

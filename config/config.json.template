@@ -263,12 +263,15 @@
       "sort_order": 20,
       "default_for_schedule": false,
       "dimension_codes": [
-        "diagnosis_consistency",
-        "treatment_summary",
-        "discharge_advice",
-        "medication_consistency",
-        "timeline_consistency",
-        "record_completeness"
+        "patient_info_consistency",
+        "chief_complaint_consistency",
+        "admission_diagnosis_consistency",
+        "diagnosis_backfill_validity",
+        "new_discharge_diagnosis_evidence",
+        "treatment_course_completeness",
+        "discharge_advice_consistency",
+        "discharge_condition_consistency",
+        "text_quality"
       ],
       "sources": {
         "discharge": {
@@ -309,7 +312,7 @@
         "user_identifier": "med-audit-system",
         "timeout_seconds": 90,
         "extra_inputs": {
-          "mr_type": "出院与病案首页核查"
+          "mr_type": "出院与首次病程核查"
         },
         "targets": []
       },
@@ -351,12 +354,16 @@
       "sort_order": 30,
       "default_for_schedule": false,
       "dimension_codes": [
-        "preoperative_summary",
-        "operation_record",
-        "postoperative_progress",
-        "diagnosis_consistency",
+        "patient_info_consistency",
         "timeline_consistency",
-        "record_completeness"
+        "preoperative_template_validity",
+        "diagnosis_consistency",
+        "operation_consistency",
+        "anesthesia_material_step_consistency",
+        "intraoperative_to_postoperative_consistency",
+        "postoperative_record_completeness",
+        "consent_subject_validity",
+        "text_quality"
       ],
       "sources": {
         "perioperative": {
@@ -615,12 +622,10 @@
       "sort_order": 60,
       "default_for_schedule": false,
       "dimension_codes": [
-        "operation_name_consistency",
-        "operation_date_consistency",
-        "anesthesia_consistency",
         "diagnosis_consistency",
-        "postoperative_plan_completeness",
-        "multi_operation_omission"
+        "operation_consistency",
+        "diagnosis_operation_match",
+        "timeline_consistency"
       ],
       "sources": {
         "frontpage": {
@@ -662,7 +667,117 @@
         "user_identifier": "med-audit-system",
         "timeout_seconds": 90,
         "extra_inputs": {
-          "mr_type": "首页手术诊断与首次病程核查"
+          "mr_type": "首页手术与首次病程"
+        },
+        "targets": []
+      },
+      "response": {
+        "parse_strategy": "hybrid",
+        "dimension_path": "$.dimensions",
+        "conclusion_path": "$.overall_conclusion",
+        "severity_path": "$.severity",
+        "risk_score_path": "$.risk_score",
+        "inconsistency_path": "$.inconsistency"
+      },
+      "display": {
+        "summary_blocks": [
+          {
+            "label": "总体结论",
+            "path": "$.overall_conclusion",
+            "type": "text_block"
+          },
+          {
+            "label": "风险分值",
+            "path": "$.risk_score",
+            "type": "severity_badge"
+          }
+        ],
+        "detail_blocks": [
+          {
+            "label": "维度详情",
+            "path": "$.dimensions",
+            "type": "dimension_grid"
+          }
+        ]
+      }
+    },
+    {
+      "code": "orders_vs_progress_nursing",
+      "name": "医嘱与病程及护理质控",
+      "description": "安全初始化模板：启用前必须配置并验证真实只读数据源与 Dify Workflow",
+      "enabled": false,
+      "sort_order": 70,
+      "default_for_schedule": false,
+      "dimension_codes": [
+        "allergy_order_safety",
+        "critical_order_documentation",
+        "medication_progress_consistency",
+        "nursing_order_execution_consistency",
+        "discharge_medication_consistency",
+        "order_timeline_consistency"
+      ],
+      "sources": {
+        "orders": {
+          "type": "sql",
+          "backend": "default",
+          "data_source": "",
+          "document_kind": "",
+          "load_strategy": "bulk",
+          "query_sql": "SELECT\n    a.\"患者ID\" AS patient_id,\n    a.\"次数\" AS visit_number,\n    o.VISIT_ID AS visit_id,\n    a.\"住院号\" AS admission_no,\n    a.\"患者姓名\" AS patient_name,\n    a.\"所在科室名称\" AS dept,\n    o.ORDER_NO AS order_no,\n    o.ORDER_SUB_NO AS order_sub_no,\n    o.REPEAT_INDICATOR AS repeat_indicator,\n    o.ORDER_CLASS AS order_class,\n    o.ORDER_CODE AS order_code,\n    o.ORDER_TEXT AS order_text,\n    o.DOSAGE AS dosage,\n    o.DOSAGE_UNITS AS dosage_units,\n    o.ADMINISTRATION AS administration,\n    o.FREQUENCY AS frequency,\n    o.START_DATE_TIME AS start_time,\n    o.STOP_DATE_TIME AS stop_date_time,\n    o.ENTER_DATE_TIME AS enter_date_time,\n    o.ORDER_STATUS AS order_status,\n    o.STOP_FLAG AS stop_flag,\n    o.ORDERING_DEPT AS ordering_dept,\n    o.DOCTOR AS doctor,\n    o.STOP_DOCTOR AS stop_doctor,\n    o.PERFORM_RESULT AS perform_result,\n    o.SKIN_DATE AS skin_date,\n    o.LIMIT_CLASS AS limit_class,\n    o.SPECIAL_RESISTANCE_FLAG AS special_resistance_flag,\n    o.URGENT AS urgent,\n    o.DRUG_BILLING_ATTR AS drug_billing_attr\nFROM jhemr.v_qybr a\nJOIN HIS.ORDERS o\n  ON o.PATIENT_ID = a.\"患者ID\"\n AND o.VISIT_ID = a.\"次数\"\nWHERE {dept_filter}\n  AND o.ORDER_STATUS IN ('2', '3', '6')\n  AND o.ORDER_CLASS NOT IN ('C', 'D', 'B', 'G')\n  AND o.ENTER_DATE_TIME >= TO_DATE(:query_date, 'yyyy-mm-dd') - 7\n  AND o.ENTER_DATE_TIME < TO_DATE(:query_date, 'yyyy-mm-dd') + 1\nORDER BY a.\"患者ID\", a.\"次数\", o.START_DATE_TIME",
+          "field_mapping": {},
+          "required": true
+        },
+        "progress": {
+          "type": "sql",
+          "backend": "emr_vastbase",
+          "data_source": "emr_vastbase",
+          "document_kind": "progress",
+          "load_strategy": "bulk",
+          "query_sql": "",
+          "field_mapping": {},
+          "required": true
+        },
+        "nursing": {
+          "type": "sql",
+          "backend": "default",
+          "data_source": "",
+          "document_kind": "",
+          "load_strategy": "fanout",
+          "query_sql": "SELECT\n    c.患者ID AS patient_key,\n    c.护理记录时间 AS event_time,\n    c.护理单类型 AS record_name,\n    c.病情观察及护理措施 AS content,\n    c.记录人 AS creator\nFROM ydhl.v_hljl c\nWHERE c.患者ID = :patient_key\n  AND c.护理记录时间 >= TO_DATE(:date_from, 'yyyy-mm-dd')\n  AND c.护理记录时间 < TO_DATE(:date_to, 'yyyy-mm-dd') + 1\nORDER BY c.护理记录时间",
+          "field_mapping": {},
+          "required": false,
+          "fanout_date_window_days": 31,
+          "fanout_max_records_per_bundle": 200
+        },
+        "discharge": {
+          "type": "sql",
+          "backend": "emr_vastbase",
+          "data_source": "emr_vastbase",
+          "document_kind": "discharge",
+          "load_strategy": "bulk",
+          "query_sql": "",
+          "field_mapping": {},
+          "required": false
+        }
+      },
+      "group_key": [
+        "patient_id",
+        "visit_number"
+      ],
+      "join_rules": [],
+      "payload": {
+        "builder": "orders_progress_nursing",
+        "requires_configuration": true
+      },
+      "dify": {
+        "base_url": "",
+        "api_key_enc": "",
+        "workflow_input_variable": "mr_txt",
+        "workflow_output_key": "aa",
+        "user_identifier": "med-audit-system",
+        "timeout_seconds": 120,
+        "extra_inputs": {
+          "mr_type": "医嘱与病程及护理核查"
         },
         "targets": []
       },
@@ -826,5 +941,29 @@
     "employee_code_pattern": "^[0-9]{4,10}$",
     "non_employee_accounts": ["admin"],
     "enable_on_mobile": false
+  },
+  "high_risk_recheck": {
+    "enabled": false,
+    "emr_poll_enabled": false,
+    "poll_cron": "*/10 * * * *",
+    "worker_cron": "*/2 * * * *",
+    "scan_discharge_window_days": 14,
+    "debounce_minutes": 15,
+    "signed_debounce_minutes": 3,
+    "doctor_claim_debounce_minutes": 1,
+    "cooldown_minutes": 30,
+    "max_daily_rechecks_per_case": 3,
+    "max_jobs_per_tick": 10,
+    "suppress_ai_push_on_pass": true,
+    "require_content_change_for_doctor_claim": true
+  },
+  "jhemr_projection": {
+    "enabled": false,
+    "sync_cron": "*/5 * * * *",
+    "pilot_dept_codes": [],
+    "target_schema": "jhemr",
+    "target_table": "ai_mrzk_reminder_projection",
+    "max_summary_chars": 150,
+    "batch_limit": 200
   }
 }

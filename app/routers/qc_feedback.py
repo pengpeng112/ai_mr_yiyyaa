@@ -3,12 +3,13 @@
 支持反馈的 CRUD、状态流转、整改追踪、统计
 """
 from fastapi import APIRouter, Depends, HTTPException, status, Query, Request
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer as orm_defer
 from datetime import datetime, timedelta
 from typing import Optional
 import json
 import logging
 
+from app.config import load_config
 from app.database import get_db
 from app.security_utils import public_error_message
 from app.models import User, Role, QCFeedback, QCFeedbackHistory, Department, PushLog, AuditConclusion, AuditDimensionResult
@@ -16,9 +17,27 @@ from app.schemas import (
     QCFeedbackCreateRequest, QCFeedbackUpdateRequest, QCFeedbackRectifyRequest,
     QCFeedbackItem, QCFeedbackDetail, QCFeedbackListResponse, QCFeedbackStats,
     MessageResponse, QCFeedbackCaseListResponse, QCFeedbackCaseItem, QCFeedbackCaseDetail,
-    AuditDimensionItem, QCFeedbackConfirmRequest, QCFeedbackBulkDeleteRequest
+    AuditDimensionItem, QCFeedbackConfirmRequest, QCFeedbackBulkDeleteRequest,
+    QCFeedbackWaiveRequest
 )
 from sqlalchemy import func, case, or_, and_
+from app.services.high_risk_recheck_policy import (
+    handle_feedback_rectification_claim,
+    get_recheck_status_label,
+    requires_high_risk_recheck,
+    waive_high_risk_feedback,
+    enqueue_recheck_job,
+    get_high_risk_recheck_config,
+)
+from app.models import QCRecheckJob
+
+# MED_PUSH_LOG 4 个大 CLOB 列（业务查询严禁整行加载，PROMPT-00 §2.1 红线）
+_PUSH_LOG_CLOB_DEFERS = (
+    orm_defer(PushLog.ai_result),
+    orm_defer(PushLog.request_json),
+    orm_defer(PushLog.response_json),
+    orm_defer(PushLog.mr_text),
+)
 from app.auth import get_current_user
 from app.permissions import get_user_permissions, get_user_role
 from app.services.patient_snapshot import extract_patient_snapshot, extract_raw_record_sections
@@ -43,7 +62,21 @@ def _normalize_feedback_nullable_fields(feedback: Optional[QCFeedback]) -> Optio
         feedback.rectification_text = ""
     if feedback.feedback_text is None:
         feedback.feedback_text = ""
+    # 068 WP01：复核状态机新列兜底（getattr 防御，兼容未带新属性的旧测试桩对象）
+    if getattr(feedback, "recheck_status", None) is None:
+        feedback.recheck_status = ""
+    if getattr(feedback, "source_content_hash", None) is None:
+        feedback.source_content_hash = ""
     return feedback
+
+
+def _feedback_item(feedback: Optional[QCFeedback]) -> QCFeedbackItem:
+    """068 WP01：反馈条目统一序列化入口——兜底 NULL 并自动填充复核状态中文标签。"""
+    feedback = _normalize_feedback_nullable_fields(feedback)
+    if feedback is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Feedback not found")
+    feedback.recheck_status_label = get_recheck_status_label(feedback.recheck_status)
+    return QCFeedbackItem.model_validate(feedback)
 
 
 def _check_feedback_permission(feedback: QCFeedback, current_user: User, db: Session):
@@ -101,7 +134,7 @@ def _soft_delete_feedback_case(log: PushLog, current_user: User, db: Session) ->
     if feedback:
         _check_feedback_permission(feedback, current_user, db)
     else:
-        dept_ref = _resolve_department_by_name(db, log.dept)
+        dept_ref = _resolve_department_by_name(log.dept, db)
         if role_name != "admin":
             dept_id = _resolve_confirm_dept_id(role_name, current_user.dept_id, dept_ref, feedback)
         else:
@@ -225,12 +258,17 @@ def _build_case_item(
 
 
 def _build_dimension_items(dimensions: list[AuditDimensionResult]) -> list[AuditDimensionItem]:
+    from app.services.audit_result_mapper import extract_dimension_evidence
+
     items: list[AuditDimensionItem] = []
     for d in dimensions:
-        medical_evidence = _safe_json_loads(getattr(d, "medical_evidence_json", "") or "[]", [])
-        nursing_evidence = _safe_json_loads(getattr(d, "nursing_evidence_json", "") or "[]", [])
         extra_json = getattr(d, "extra_json", "") or "{}"
         extra = _safe_json_loads(extra_json, {})
+        medical_evidence, nursing_evidence = extract_dimension_evidence(
+            getattr(d, "medical_evidence_json", "") or "[]",
+            getattr(d, "nursing_evidence_json", "") or "[]",
+            extra if isinstance(extra, dict) else extra_json,
+        )
         items.append(
             AuditDimensionItem(
                 dimension=d.dimension,
@@ -562,6 +600,7 @@ def get_feedback_case_detail(
             .order_by(QCFeedbackHistory.changed_at.desc())
             .all()
         )
+        latest_feedback.recheck_status_label = get_recheck_status_label(latest_feedback.recheck_status)
         feedback_detail = QCFeedbackDetail.model_validate(latest_feedback)
         feedback_detail.history = [item for item in history]
 
@@ -649,7 +688,7 @@ def confirm_feedback_case(
     )
 
     if not feedback:
-        dept_ref = _resolve_department_by_name(db, log.dept)
+        dept_ref = _resolve_department_by_name(log.dept, db)
         dept_id = _resolve_confirm_dept_id(role_name, current_user.dept_id, dept_ref, feedback)
 
         feedback = QCFeedback(
@@ -750,7 +789,7 @@ def list_feedback(
     # 分页查询
     feedbacks = query.order_by(QCFeedback.created_at.desc()).offset((page - 1) * limit).limit(limit).all()
     
-    items = [QCFeedbackItem.model_validate(_normalize_feedback_nullable_fields(fb)) for fb in feedbacks]
+    items = [_feedback_item(fb) for fb in feedbacks]
     
     # 统计信息 —— 单次聚合查询替代 11 次 COUNT
     stats_query = db.query(
@@ -1181,6 +1220,7 @@ def get_feedback_detail(
     ).order_by(QCFeedbackHistory.changed_at.desc()).all()
     
     feedback = _normalize_feedback_nullable_fields(feedback)
+    feedback.recheck_status_label = get_recheck_status_label(feedback.recheck_status)
     detail = QCFeedbackDetail.model_validate(feedback)
     detail.history = [h for h in history]
     
@@ -1259,7 +1299,7 @@ def create_feedback(
         feedback.dept_id,
     )
     
-    return QCFeedbackItem.model_validate(feedback)
+    return _feedback_item(feedback)
 
 
 @router.put("/{feedback_id}", response_model=QCFeedbackItem, tags=["质控反馈"])
@@ -1284,10 +1324,43 @@ def update_feedback(
     if request.status in {"acknowledged", "closed"}:
         required_permission = "approve_feedback"
     _require_feedback_permission(required_permission, current_user, db)
-    
+
     # 权限检查
     _check_feedback_permission(feedback, current_user, db)
-    
+
+    # ==== 068 WP01：高危复核状态机拦截（防绕过 /rectify 直接 PUT 改 rectified）====
+    # 开关开启且为高危时，PUT 把状态改成 rectified 一律转状态机（acknowledged + recheck_queued），
+    # 不执行下方 VALID_TRANSITIONS（终态不是 rectified）；closed 结案/豁免仍走既有 approve 口径。
+    if request.status == "rectified":
+        push_log = (
+            db.query(PushLog)
+            .options(*_PUSH_LOG_CLOB_DEFERS)
+            .filter(PushLog.id == feedback.push_log_id)
+            .first()
+        )
+        severity = str(getattr(push_log, "severity", "") or "") if push_log is not None else ""
+        if requires_high_risk_recheck(severity or feedback.severity, load_config()):
+            handle_feedback_rectification_claim(
+                db,
+                feedback=feedback,
+                push_log=push_log,
+                rectification_text=(
+                    request.feedback_text
+                    or feedback.feedback_text
+                    or "已整改（通过状态变更提交）"
+                ),
+                actor_user_id=current_user.id,
+                actor_name=str(getattr(current_user, "username", "") or current_user.id),
+                config=load_config(),
+                history_reason="Status updated",
+            )
+            if request.assigned_to is not None:
+                feedback.assigned_to = request.assigned_to
+            feedback.updated_at = datetime.now()
+            db.commit()
+            db.refresh(feedback)
+            return _feedback_item(feedback)
+
     # 状态转换校验
     VALID_TRANSITIONS = {
         "pending": {"acknowledged", "closed"},
@@ -1331,7 +1404,7 @@ def update_feedback(
     db.commit()
     db.refresh(feedback)
     
-    return QCFeedbackItem.model_validate(feedback)
+    return _feedback_item(feedback)
 
 
 @router.post("/{feedback_id}/rectify", response_model=QCFeedbackItem, tags=["质控反馈"])
@@ -1343,11 +1416,12 @@ def submit_rectification(
 ):
     """
     提交整改说明
-    
-    将反馈状态从 pending/acknowledged 改为 rectified
+
+    中低危/开关关闭：直接置 rectified（既有直闭环行为）；
+    高危且复核开关开启：转定向 AI 复核队列（acknowledged + recheck_queued，不直接结案）。
     """
     feedback = db.query(QCFeedback).filter(QCFeedback.id == feedback_id).first()
-    
+
     if not feedback:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -1355,32 +1429,73 @@ def submit_rectification(
         )
 
     _require_feedback_permission("edit_feedback", current_user, db)
-    
+
     # 权限检查：只有分配给的人或科室主任可以提交整改
     _check_feedback_permission(feedback, current_user, db)
-    
-    # 记录状态变更
-    old_status = feedback.status
-    history = QCFeedbackHistory(
-        feedback_id=feedback_id,
-        old_status=old_status,
-        new_status="rectified",
-        changed_by=current_user.id,
-        change_reason="Rectification submitted",
+
+    # ==== 068 WP01：统一走高危整改状态机（开关关闭/中低危时内部 100% 保持既有直闭环）====
+    push_log = (
+        db.query(PushLog)
+        .options(*_PUSH_LOG_CLOB_DEFERS)
+        .filter(PushLog.id == feedback.push_log_id)
+        .first()
     )
-    db.add(history)
-    
-    # 更新反馈
-    feedback.status = "rectified"
-    feedback.suppress_ai_push = True
-    feedback.rectification_text = request.rectification_text
-    feedback.rectification_date = datetime.now()
-    feedback.updated_at = datetime.now()
-    
+    if push_log is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Push log not found",
+        )
+    handle_feedback_rectification_claim(
+        db,
+        feedback=feedback,
+        push_log=push_log,
+        rectification_text=request.rectification_text,
+        actor_user_id=current_user.id,
+        actor_name=str(getattr(current_user, "username", "") or current_user.id),
+        config=load_config(),
+        history_reason="Rectification submitted",
+    )
+
     db.commit()
     db.refresh(feedback)
-    
-    return QCFeedbackItem.model_validate(feedback)
+
+    return _feedback_item(feedback)
+
+
+@router.post("/{feedback_id}/waive", response_model=QCFeedbackItem, tags=["质控反馈"])
+def waive_feedback(
+    feedback_id: int,
+    request: QCFeedbackWaiveRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """
+    质控科人工豁免/误报裁定（068 WP01）
+
+    仅 approve_feedback 权限（质控科/管理员）；普通临床医生返回 403。
+    取消挂起的定向复核任务并终态结案（recheck_status=manual_waived）。
+    """
+    feedback = db.query(QCFeedback).filter(QCFeedback.id == feedback_id).first()
+    if not feedback:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Feedback not found",
+        )
+
+    _require_feedback_permission("approve_feedback", current_user, db)
+    _check_feedback_permission(feedback, current_user, db)
+
+    waive_high_risk_feedback(
+        db,
+        feedback=feedback,
+        reason=request.reason,
+        actor_user_id=current_user.id,
+        actor_name=str(getattr(current_user, "username", "") or current_user.id),
+    )
+
+    db.commit()
+    db.refresh(feedback)
+    return _feedback_item(feedback)
 
 
 @router.post("/{feedback_id}/mark-viewed", response_model=QCFeedbackItem, tags=["质控反馈"])
@@ -1398,7 +1513,7 @@ def mark_feedback_viewed(
     _mark_feedback_viewed(feedback)
     db.commit()
     db.refresh(feedback)
-    return QCFeedbackItem.model_validate(feedback)
+    return _feedback_item(feedback)
 
 
 @router.post("/{feedback_id}/mark-rectify-clicked", response_model=QCFeedbackItem, tags=["质控反馈"])
@@ -1418,7 +1533,7 @@ def mark_rectify_clicked(
     feedback.updated_at = datetime.now()
     db.commit()
     db.refresh(feedback)
-    return QCFeedbackItem.model_validate(feedback)
+    return _feedback_item(feedback)
 
 
 @router.get("/{feedback_id}/history", tags=["质控反馈"])
@@ -1431,21 +1546,177 @@ def get_feedback_history(
     获取反馈的状态变更历史
     """
     feedback = db.query(QCFeedback).filter(QCFeedback.id == feedback_id).first()
-    
+
     if not feedback:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Feedback not found",
         )
-    
+
     # 权限检查
     _check_feedback_permission(feedback, current_user, db)
-    
+
     history = db.query(QCFeedbackHistory).filter(
         QCFeedbackHistory.feedback_id == feedback_id
     ).order_by(QCFeedbackHistory.changed_at.desc()).all()
-    
+
     return {
         "feedback_id": feedback_id,
         "history": history,
+    }
+
+
+# ══ 068 WP02：高危定向复跑查询与受控运维接口 ══
+
+def _get_recheck_job_dict(job: QCRecheckJob) -> dict:
+    """复跑任务脱敏序列化（不含患者姓名/病历原文，仅状态与时间元数据）。"""
+    return {
+        "id": job.id,
+        "trigger_source": str(job.trigger_source or ""),
+        "status": str(job.status or ""),
+        "before_severity": str(job.before_severity or ""),
+        "after_severity": str(job.after_severity or ""),
+        "new_push_log_id": job.new_push_log_id,
+        "emr_last_modify_at": job.emr_last_modify_at,
+        "eligible_after": job.eligible_after,
+        "error_message": str(job.error_message or ""),
+        "created_at": job.created_at,
+        "finished_at": job.finished_at,
+    }
+
+
+@router.get("/{feedback_id}/recheck-jobs", tags=["质控反馈"])
+def list_feedback_recheck_jobs(
+    feedback_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """
+    查询该反馈关联的高危定向复跑任务历史（068 WP02，脱敏字段）
+    """
+    feedback = db.query(QCFeedback).filter(QCFeedback.id == feedback_id).first()
+    if not feedback:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Feedback not found",
+        )
+
+    # 既有反馈查看口径 + 科室范围（跨科 403）
+    _check_feedback_permission(feedback, current_user, db)
+
+    jobs = (
+        db.query(QCRecheckJob)
+        .filter(QCRecheckJob.feedback_id == feedback_id)
+        .order_by(QCRecheckJob.id.desc())
+        .all()
+    )
+    return {
+        "feedback_id": feedback_id,
+        "jobs": [_get_recheck_job_dict(job) for job in jobs],
+    }
+
+
+@router.post("/{feedback_id}/recheck-now", tags=["质控反馈"])
+def request_recheck_now(
+    feedback_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """
+    临床医生或质控科手动申请立即定向复核（068 WP02）
+
+    - 开关关闭：409；非高危：400；
+    - 具 approve_feedback 权限或 admin 角色：trigger_source=manual_admin（绕过冷却窗口）；
+    - 其余：doctor_claim（防抖提前至 doctor_claim_debounce_minutes）。
+    """
+    feedback = db.query(QCFeedback).filter(QCFeedback.id == feedback_id).first()
+    if not feedback:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Feedback not found",
+        )
+
+    role_name = _require_feedback_permission("edit_feedback", current_user, db)
+    _check_feedback_permission(feedback, current_user, db)
+
+    config = load_config()
+    cfg = get_high_risk_recheck_config(config)
+    if not cfg.enabled:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="High-risk recheck is disabled",
+        )
+
+    push_log = (
+        db.query(PushLog)
+        .options(*_PUSH_LOG_CLOB_DEFERS)
+        .filter(PushLog.id == feedback.push_log_id)
+        .first()
+    )
+    severity = str(getattr(push_log, "severity", "") or "") if push_log is not None else ""
+    if not requires_high_risk_recheck(severity or feedback.severity, config):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Only high-risk feedback requires targeted recheck",
+        )
+
+    has_approve = (
+        role_name == "admin"
+        or "approve_feedback" in get_user_permissions(current_user.id, db)
+    )
+    trigger_source = "manual_admin" if has_approve else "doctor_claim"
+    job, created = enqueue_recheck_job(
+        db,
+        push_log=push_log,
+        feedback=feedback,
+        trigger_source=trigger_source,
+        actor=str(getattr(current_user, "username", "") or current_user.id),
+        config=config,
+    )
+    db.commit()
+    message = (
+        "已为您申请立即定向AI复核，系统将尽快执行并自动回写结果"
+        if created
+        else "该病例已有待执行的复核任务，本次申请已将其提前排期"
+    )
+    return {
+        "feedback_id": feedback_id,
+        "job_id": job.id,
+        "trigger_source": trigger_source,
+        "created": created,
+        "recheck_status_label": "已提交整改·待AI复核",
+        "message": message,
+    }
+
+
+@router.post("/recheck/run-once", tags=["质控反馈"])
+def run_recheck_once(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """
+    管理员受控演练/运维手动消费一轮复核队列（068 WP02，仅 admin 角色）
+
+    仅当 high_risk_recheck.enabled=true 时执行一轮（limit≤10）并返回汇总计数。
+    """
+    role_name = get_user_role(current_user.id, db)
+    if role_name != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Admin role required",
+        )
+
+    config = load_config()
+    cfg = get_high_risk_recheck_config(config)
+    if not cfg.enabled:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="High-risk recheck is disabled",
+        )
+
+    from app.services.high_risk_recheck_runner import run_pending_recheck_jobs
+    summary = run_pending_recheck_jobs(db, config=config, limit=min(cfg.max_jobs_per_tick, 10))
+    return {
+        "message": "本轮定向复核队列消费完成",
+        "summary": summary,
     }

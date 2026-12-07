@@ -20,7 +20,7 @@ from typing import Any, Callable, Dict, List, Optional
 from app.database import SessionLocal
 from app.dify_pusher import push_to_dify
 from app.notifier import send_notification
-from app.services.push_executor import PushConfig, PushExecutor, PushResult, _patient_fingerprint, _safe_json_dumps, with_audit_type_mr_type
+from app.services.push_executor import PushConfig, PushExecutor, PushResult, _patient_fingerprint, _safe_json_dumps, inject_authoritative_patient_inputs, with_audit_type_mr_type
 from app.services.record_identity import get_bundle_source_key
 
 logger = logging.getLogger(__name__)
@@ -41,8 +41,9 @@ def _push_to_dify_timeout_once(
     target_config: Dict[str, Any],
     patient_id: str,
     push_kwargs: Dict[str, Any],
+    retry_enabled: bool = True,
 ) -> Dict[str, Any]:
-    """仅 Timeout 原地重试 1 次。HTTPError / 连接失败原样抛出或返回，不重试。"""
+    """仅 Timeout 原地重试 1 次（discharge_final 等长文本重负载可关闭重试防雪崩放大）。"""
     import requests
 
     retried = False
@@ -50,12 +51,13 @@ def _push_to_dify_timeout_once(
         try:
             result = push_to_dify(dify_input, target_config, patient_id, **push_kwargs)
         except requests.exceptions.Timeout:
-            if retried:
-                logger.info(
-                    "[bulk_push] dify timeout exhausted attempt=1 patient_sha256=%s",
-                    _patient_fingerprint(patient_id),
-                )
-                return {"status": "failed", "error": "请求超时", "attempt": 1}
+            if not retry_enabled or retried:
+                if retried:
+                    logger.info(
+                        "[bulk_push] dify timeout exhausted attempt=1 patient_sha256=%s",
+                        _patient_fingerprint(patient_id),
+                    )
+                return {"status": "failed", "error": "请求超时", "attempt": 1 if retried else 0}
             retried = True
             logger.info(
                 "[bulk_push] dify timeout retry attempt=1 patient_sha256=%s",
@@ -65,7 +67,7 @@ def _push_to_dify_timeout_once(
             continue
         if not isinstance(result, dict):
             return result
-        if _is_dify_timeout_result(result) and not retried:
+        if retry_enabled and _is_dify_timeout_result(result) and not retried:
             retried = True
             logger.info(
                 "[bulk_push] dify timeout retry attempt=1 patient_sha256=%s",
@@ -103,6 +105,7 @@ class BulkPushExecutor:
         target_strategy: str = "round_robin",
         circuit_breaker_failures: int = 3,
         circuit_breaker_seconds: int = 60,
+        timeout_retry_enabled: bool = True,
     ):
         self.notify_config = notify_config or {}
         self.field_mapping = field_mapping or {}
@@ -112,6 +115,7 @@ class BulkPushExecutor:
         self.target_strategy = str(target_strategy or "round_robin")
         self.circuit_breaker_failures = max(1, int(circuit_breaker_failures))
         self.circuit_breaker_seconds = max(1, int(circuit_breaker_seconds))
+        self.timeout_retry_enabled = bool(timeout_retry_enabled)
 
         self._lock = threading.RLock()
         self._targets: List[_TargetState] = self._build_targets(dify_config, dify_targets)
@@ -334,6 +338,22 @@ class BulkPushExecutor:
                     "error": lab_exam_skip, "skip_reason": "empty_lab_exam",
                 }
 
+            # 065 WP-02：无重点临床医嘱前置跳过（与 PushExecutor 双轨语义一致）
+            orders_skip = base_executor._get_empty_orders_skip_reason(payload)
+            if orders_skip:
+                skip_code = "empty_key_orders" if "医嘱" in orders_skip else "empty_progress_nursing"
+                db.add(base_executor._create_skipped_push_log(
+                    patient_id=patient_id, patient_records=patient_records,
+                    push_config=push_config, skip_reason=skip_code, skip_message=orders_skip,
+                ))
+                db.commit()
+                return {
+                    "patient_id": real_patient_id, "status": "skipped",
+                    "inconsistency": False, "severity": "",
+                    "workflow_run_id": "", "elapsed_ms": 0,
+                    "error": orders_skip, "skip_reason": skip_code,
+                }
+
             # ACTIVE/002：claim 在 Dify 前完成并提交，避免长事务占写锁
             from app.services.push_idempotency import claim_execution
             execution_id = None
@@ -392,11 +412,17 @@ class BulkPushExecutor:
 
         audit_type = push_config.audit_type
         response_cfg = (audit_type.response or {}) if audit_type else {}
+        # 权威患者标识（与 PushExecutor 双轨语义一致：V6 Start 节点可选入参）
+        patient_values = base_executor._extract_authoritative_patient_values(
+            payload, bundle_records, real_patient_id, visit_number,
+        )
         dify_result = self._push_with_empty_retry(
             dify_input, real_patient_id,
             audit_type=audit_type,
             response_paths=response_cfg,
             parse_strategy=str(response_cfg.get("parse_strategy") or "hybrid"),
+            patient_name=patient_values.get("patient_name", ""),
+            visit_number=patient_values.get("visit_number", ""),
             stop_check=stop_check,
         )
         if stop_check and stop_check():
@@ -540,6 +566,8 @@ class BulkPushExecutor:
         audit_type: Any = None,
         response_paths: Optional[Dict[str, Any]] = None,
         parse_strategy: str = "hybrid",
+        patient_name: str = "",
+        visit_number: str = "",
         stop_check: Optional[Callable[[], bool]] = None,
     ) -> Dict[str, Any]:
         last_result: Dict[str, Any] = {}
@@ -581,11 +609,19 @@ class BulkPushExecutor:
                 push_kwargs["expected_dimensions_override"] = list(dimension_codes)
             try:
                 target_config = with_audit_type_mr_type(target.config, audit_type)
+                # 注入权威患者标识（不覆盖已有显式配置），与 PushExecutor 语义一致
+                target_config = inject_authoritative_patient_inputs(
+                    target_config,
+                    patient_id=patient_id,
+                    patient_name=patient_name,
+                    visit_number=visit_number,
+                )
                 result = _push_to_dify_timeout_once(
                     dify_input,
                     target_config,
                     patient_id,
                     push_kwargs,
+                    retry_enabled=self.timeout_retry_enabled,
                 )
             except TypeError as exc:
                 error_text = str(exc)
@@ -595,7 +631,13 @@ class BulkPushExecutor:
                         raise RuntimeError(
                             f"Dify 推送函数不支持审计类型安全参数: {error_text}"
                         ) from exc
-                    result = _push_to_dify_timeout_once(dify_input, target_config, patient_id, {})
+                    result = _push_to_dify_timeout_once(
+                        dify_input,
+                        target_config,
+                        patient_id,
+                        {},
+                        retry_enabled=self.timeout_retry_enabled,
+                    )
                 else:
                     raise
             result["_target_name"] = target.name

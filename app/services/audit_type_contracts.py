@@ -12,6 +12,7 @@ OFFICIAL_AUDIT_TYPE_CODES = (
     "progress_vs_nursing",
     "jyjc_vs_bcnursing",
     "syssvsscbc",
+    "orders_vs_progress_nursing",
 )
 
 DEPRECATED_AUDIT_TYPE_CODES = frozenset(
@@ -39,18 +40,25 @@ _SPECS: dict[str, dict[str, Any]] = {
         "builder": "discharge_frontpage",
         "sources": {"discharge": ("emr_vastbase", "discharge"), "progress": ("emr_vastbase", "progress")},
         "dimensions": [
-            "diagnosis_consistency", "treatment_summary", "discharge_advice",
-            "medication_consistency", "timeline_consistency", "record_completeness",
+            "patient_info_consistency", "chief_complaint_consistency",
+            "admission_diagnosis_consistency", "diagnosis_backfill_validity",
+            "new_discharge_diagnosis_evidence", "treatment_course_completeness",
+            "discharge_advice_consistency", "discharge_condition_consistency",
+            "text_quality",
         ],
-        "mr_type": "出院与病案首页核查",
+        "mr_type": "出院与首次病程核查",
     },
     "surgery_chain": {
         "name": "围手术期文书链质控",
         "builder": "surgery_chain",
         "sources": {"perioperative": ("emr_vastbase", "surgery")},
         "dimensions": [
-            "preoperative_summary", "operation_record", "postoperative_progress",
-            "diagnosis_consistency", "timeline_consistency", "record_completeness",
+            "patient_info_consistency", "timeline_consistency",
+            "preoperative_template_validity", "diagnosis_consistency",
+            "operation_consistency", "anesthesia_material_step_consistency",
+            "intraoperative_to_postoperative_consistency",
+            "postoperative_record_completeness", "consent_subject_validity",
+            "text_quality",
         ],
         "mr_type": "围手术期核查",
     },
@@ -82,11 +90,28 @@ _SPECS: dict[str, dict[str, Any]] = {
         "builder": "frontpage_surgery_first_progress",
         "sources": {"frontpage": ("default", ""), "first_progress": ("default", "")},
         "dimensions": [
-            "operation_name_consistency", "operation_date_consistency", "anesthesia_consistency",
-            "diagnosis_consistency", "postoperative_plan_completeness", "multi_operation_omission",
+            "diagnosis_consistency", "operation_consistency",
+            "diagnosis_operation_match", "timeline_consistency",
         ],
         "group_key": ["patient_id", "visit_number", "operation_date"],
-        "mr_type": "首页手术诊断与首次病程核查",
+        "mr_type": "首页手术与首次病程",
+    },
+    "orders_vs_progress_nursing": {
+        "name": "医嘱与病程及护理质控",
+        "builder": "orders_progress_nursing",
+        # sources 值支持第三元素 per-source 覆盖（load_strategy/required 等）。
+        "sources": {
+            "orders": ("default", ""),
+            "progress": ("emr_vastbase", "progress"),
+            "nursing": ("default", "", {"load_strategy": "fanout", "required": False}),
+            "discharge": ("emr_vastbase", "discharge", {"required": False}),
+        },
+        "dimensions": [
+            "allergy_order_safety", "critical_order_documentation",
+            "medication_progress_consistency", "nursing_order_execution_consistency",
+            "discharge_medication_consistency", "order_timeline_consistency",
+        ],
+        "mr_type": "医嘱与病程及护理核查",
     },
 }
 
@@ -97,8 +122,10 @@ def build_safe_template_audit_types() -> list[dict[str, Any]]:
     for order, code in enumerate(OFFICIAL_AUDIT_TYPE_CODES, start=1):
         spec = _SPECS[code]
         sources: dict[str, dict[str, Any]] = {}
-        for source_name, (backend, document_kind) in spec["sources"].items():
-            sources[source_name] = {
+        for source_name, spec_source in spec["sources"].items():
+            backend, document_kind = spec_source[0], spec_source[1]
+            overrides = dict(spec_source[2]) if len(spec_source) > 2 else {}
+            entry = {
                 "type": "sql",
                 "backend": backend,
                 "data_source": "emr_vastbase" if backend == "emr_vastbase" else "",
@@ -108,6 +135,8 @@ def build_safe_template_audit_types() -> list[dict[str, Any]]:
                 "field_mapping": {},
                 "required": True,
             }
+            entry.update(overrides)
+            sources[source_name] = entry
 
         result.append(
             {

@@ -124,6 +124,26 @@ _register(RelationPolicy(
     required_sources=("discharge_record", "frontpage"),
     notes="出院记录与首次病程均必需，按出院日期锚定",
 ))
+# 065 WP-02 第 7 类：医嘱为锚点；progress 必需（目录 required_source_groups 同口径），
+# nursing（fanout）/discharge（出院带药）为上下文可缺源。
+for _mode in (RUN_MODE_DAILY, RUN_MODE_DISCHARGE):
+    _register(RelationPolicy(
+        audit_type_code="orders_vs_progress_nursing",
+        run_mode=_mode,
+        version=RELATION_POLICY_VERSION_V1,
+        anchor_keys=("patient_id", "visit_number"),
+        required_sources=("orders", "progress"),
+        context_sources=("nursing", "discharge"),
+        anchor_sources=("orders",),
+        time_rules={
+            "orders": "start_time 位于查询窗（长期医嘱含起止区间）",
+            "progress": "event_time 位于查询窗",
+            "nursing": "patient_key 定向 fanout，配置时间窗",
+            "discharge": "出院终末取出院记录（在院缺失判 unknown）",
+        },
+        relation_edges=("order_timeline",),
+        notes="有效医嘱（ORDER_STATUS IN 2/3/6）锚点；nursing/discharge 缺失不阻断",
+    ))
 
 
 def get_relation_policy(

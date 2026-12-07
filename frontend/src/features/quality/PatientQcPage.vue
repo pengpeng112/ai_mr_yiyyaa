@@ -120,6 +120,7 @@
         size="small"
         class="pq-table"
         :max-height="tableMaxHeight"
+        :row-class-name="patientRowClass"
         @row-click="(row: PatientRow) => openDetail(row)"
       >
         <el-table-column label="患者信息" width="185" fixed="left">
@@ -464,6 +465,11 @@ function onSearch(): void {
   void load()
 }
 
+/** 065 WP-03：高危患者行左侧柔和红色标识条。 */
+function patientRowClass({ row }: { row: PatientRow }): string {
+  return Number(row.high_count) > 0 ? 'pq-high-row' : ''
+}
+
 async function openDetail(row: PatientRow): Promise<void> {
   detailIndex.value = items.value.findIndex(
     (r) => r.patient_id === row.patient_id && r.visit_number === row.visit_number)
@@ -587,6 +593,8 @@ watch(() => route.fullPath, () => { syncRouteQuery() })
 .cell-sub { font-size: 11px; color: var(--el-text-color-secondary); }
 .count-danger { color: var(--el-color-danger); }
 .pq-dim-caps { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-bottom: 2px; }
+/* 065 WP-03：高危患者行左侧柔和红色标识条 */
+:deep(.el-table .pq-high-row td:first-child) { box-shadow: inset 3px 0 0 #ef4444; }
 .pager { display: flex; justify-content: flex-end; margin-top: 12px; }
 .nav-pos { font-size: 12px; color: var(--el-text-color-secondary); margin: 0 8px; }
 </style>

@@ -1283,6 +1283,66 @@ class QCFeedbackRectifyRequest(BaseModel):
     rectification_text: str = Field(..., description="整改说明")
 
 
+class HighRiskRecheckConfig(BaseModel):
+    """068 WP01：高危整改定向 AI 复跑配置（默认全关，关闭时 100% 保持既有行为）。
+
+    事实源：`PROMPT-00 §三` 统一配置 Schema；缺失配置段时由
+    `app.services.high_risk_recheck_policy.get_high_risk_recheck_config` 安全回退本默认值。
+    """
+    enabled: bool = Field(False, description="高危定向复核总开关（默认关闭）")
+    emr_poll_enabled: bool = Field(False, description="EMR 病历修改只读轮询开关（默认关闭）")
+    poll_cron: constr(min_length=9, max_length=50) = Field("*/10 * * * *", description="EMR 修改探测 Cron")
+    worker_cron: constr(min_length=9, max_length=50) = Field("*/2 * * * *", description="复跑队列消费 Cron")
+    scan_discharge_window_days: int = Field(14, ge=1, le=90, description="出院后扫描窗口天数")
+    debounce_minutes: int = Field(15, ge=0, le=1440, description="EMR 修改后防抖等待分钟数")
+    signed_debounce_minutes: int = Field(3, ge=0, le=1440, description="已出现新首签文书时的缩短防抖分钟数")
+    doctor_claim_debounce_minutes: int = Field(1, ge=0, le=1440, description="医生主动声明整改时的防抖分钟数")
+    cooldown_minutes: int = Field(30, ge=0, le=1440, description="同病例两次复跑间冷却分钟数")
+    max_daily_rechecks_per_case: int = Field(3, ge=1, le=20, description="单病例每日复跑上限")
+    max_jobs_per_tick: int = Field(10, ge=1, le=200, description="每轮复跑消费最大任务数")
+    suppress_ai_push_on_pass: bool = Field(True, description="复核通过（高危解除）后自动结案并抑制后续 AI 推送")
+    require_content_change_for_doctor_claim: bool = Field(True, description="医生主动声明是否要求内容指纹变化才复跑")
+
+    @field_validator('poll_cron', 'worker_cron')
+    @classmethod
+    def validate_cron(cls, v):
+        """验证 Cron 表达式为 5 段格式（与 SchedulerConfig 同口径）。"""
+        parts = v.strip().split()
+        if len(parts) != 5:
+            raise ValueError("Cron表达式必须包含5个部分: 分 时 日 月 周")
+        return v
+
+
+class QCFeedbackWaiveRequest(BaseModel):
+    """068 WP01：质控科人工豁免高危反馈（误报裁定）请求体。"""
+    reason: str = Field(..., min_length=4, max_length=500, description="质控科人工豁免/误报裁定理由")
+
+
+class JhemrProjectionConfig(BaseModel):
+    """068 WP03：无厂商 JHEMR 提醒投影表同步配置（默认全关，关闭时零同步零连接）。
+
+    事实源：`PROMPT-00 §三` 统一配置 Schema。`target_schema/target_table` 受标识符
+    白名单与硬编码表名双重校验（`jhemr_reminder_projection` 服务内），绝不动态写入
+    嘉和任何业务表。
+    """
+    enabled: bool = Field(False, description="177 提醒投影表受控同步总开关（默认关闭）")
+    sync_cron: constr(min_length=9, max_length=50) = Field("*/5 * * * *", description="投影同步 Cron")
+    pilot_dept_codes: list[str] = Field(default_factory=list, description="试点科室编码白名单（空=拦截全院同步）")
+    target_schema: str = Field("jhemr", description="投影表 schema（仅允许安全标识符）")
+    target_table: str = Field("ai_mrzk_reminder_projection", description="投影表表名（硬编码白名单）")
+    max_summary_chars: int = Field(150, ge=20, le=300, description="摘要列最大字符数（DDL 300 字符余量）")
+    batch_limit: int = Field(200, ge=1, le=1000, description="单轮同步最大行数")
+
+    @field_validator('sync_cron')
+    @classmethod
+    def validate_cron(cls, v):
+        """验证 Cron 表达式为 5 段格式（与 SchedulerConfig 同口径）。"""
+        parts = v.strip().split()
+        if len(parts) != 5:
+            raise ValueError("Cron表达式必须包含5个部分: 分 时 日 月 周")
+        return v
+
+
 class QCFeedbackHistoryItem(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -1314,10 +1374,24 @@ class QCFeedbackItem(BaseModel):
     created_by: int
     created_at: datetime
     updated_at: datetime
+    # ==== 068 WP01：高危整改复核状态机展示字段（带安全默认值，不破坏旧调用方）====
+    recheck_required: bool = False
+    recheck_status: str = ""
+    recheck_status_label: str = ""
+    source_edit_detected_at: Optional[datetime] = None
+    recheck_push_log_id: Optional[int] = None
+    recheck_attempts: int = 0
+    last_recheck_at: Optional[datetime] = None
 
     @field_validator('rectification_text', mode='before')
     @classmethod
     def normalize_rectification_text(cls, v):
+        return "" if v is None else str(v)
+
+    @field_validator('recheck_status', 'recheck_status_label', mode='before')
+    @classmethod
+    def normalize_recheck_status(cls, v):
+        """历史行 NULL 兜底为空串（Oracle 空串即 NULL）。"""
         return "" if v is None else str(v)
 
 class QCFeedbackDetail(QCFeedbackItem):

@@ -1,0 +1,293 @@
+{
+  "catalog_version": "2026.11.27-v6.2",
+  "schema_version": 1,
+  "description": "Med-Audit AI 内涵质控审计类型唯一机器源（Single Source of Truth）。Dify 工作流构建脚本 scripts/dify/build_consistency_workflow.py 与后端契约（result_contract_validator / dify_schema_parser / push_executor / 前端来源标签）均以本文件为准；修改后必须重新构建工作流并通过 tests/test_dify_consistency_workflow.py。",
+  "global": {
+    "high_forbidden_dimensions": ["other", "text_quality"],
+    "high_confidence_threshold": 0.8,
+    "unknown_confidence_ceiling": 0.59,
+    "low_confidence_threshold": 0.6,
+    "high_closure_hours": 24,
+    "low_warn_closure_hours": 72
+  },
+  "audit_types": [
+    {
+      "code": "progress_vs_nursing",
+      "name": "病程与护理一致性核查",
+      "lifecycle": "active",
+      "mr_type": "病程与护理核查",
+      "mr_type_aliases": [],
+      "builder": "progress_nursing_multi_source",
+      "medium_closure_hours": 72,
+      "evidence_labels": {"a": "病程记录", "b": "护理记录"},
+      "allowed_safety_categories": ["allergy_medication", "current_vital_or_life_support"],
+      "source_rules": {
+        "required_source_groups": [["progress_record_present"], ["nursing_record_present"]],
+        "optional_sources": [],
+        "optional_source_dims": {}
+      },
+      "dimensions": [
+        {"code": "diagnosis_consistency", "name": "诊断一致性"},
+        {"code": "nursing_level_consistency", "name": "护理级别执行"},
+        {"code": "vital_sign_consistency", "name": "生命体征交叉"},
+        {"code": "condition_consistency", "name": "病情描述一致性"},
+        {"code": "treatment_measure_consistency", "name": "诊疗措施执行"},
+        {"code": "timeline_consistency", "name": "时间合理性"}
+      ],
+      "dify": {
+        "template": "legacy_v5",
+        "gate": "unified",
+        "evidence_source_a": "progress_record",
+        "evidence_source_b": "nursing_record",
+        "final_json_node": "1775126032397",
+        "checker_node": "1775659261806",
+        "ifelse_node": "1775693586085",
+        "repair_node": "17756942025590"
+      }
+    },
+    {
+      "code": "jyjc_vs_bcnursing",
+      "name": "检验检查与病程护理核查",
+      "lifecycle": "active",
+      "mr_type": "检验检查与病程护理核查",
+      "mr_type_aliases": ["检验检查与病历护理核查"],
+      "builder": "lab_exam_structured_progress_nursing",
+      "medium_closure_hours": 48,
+      "evidence_labels": {"a": "检验检查报告", "b": "病程与护理记录"},
+      "allowed_safety_categories": ["critical_diagnosis_basis"],
+      "source_rules": {
+        "required_source_groups": [["lab_exam_report_present"], ["progress_record_present", "nursing_record_present"]],
+        "optional_sources": [],
+        "optional_source_dims": {}
+      },
+      "dimensions": [
+        {"code": "lab_abnormal_followup", "name": "异常检验随访"},
+        {"code": "exam_abnormal_followup", "name": "异常检查随访"},
+        {"code": "progress_result_consistency", "name": "病程结果一致性"},
+        {"code": "nursing_recorded_consistency", "name": "护理记录一致性"},
+        {"code": "high_risk_response_consistency", "name": "高危异常处置响应"},
+        {"code": "timeline_consistency", "name": "时间合理性"}
+      ],
+      "dify": {
+        "template": "legacy_v5",
+        "gate": "unified",
+        "evidence_source_a": "lab_or_exam",
+        "evidence_source_b": "progress_or_nursing",
+        "final_json_node": "17772577181010",
+        "checker_node": "17772577215180",
+        "ifelse_node": "17772577272590",
+        "repair_node": "1784000000103"
+      }
+    },
+    {
+      "code": "syssvsscbc",
+      "name": "首页手术与术后首次病程核查",
+      "lifecycle": "active",
+      "mr_type": "首页手术与首次病程",
+      "mr_type_aliases": ["首页手术诊断与首次病程核查"],
+      "builder": "frontpage_surgery_first_progress",
+      "medium_closure_hours": 72,
+      "evidence_labels": {"a": "病案首页手术信息", "b": "术后首次病程记录"},
+      "allowed_safety_categories": ["wrong_site_or_side", "wrong_procedure_or_implant"],
+      "source_rules": {
+        "required_source_groups": [["frontpage_present"], ["first_progress_record_present"]],
+        "optional_sources": [],
+        "optional_source_dims": {}
+      },
+      "dimensions": [
+        {"code": "diagnosis_consistency", "name": "诊断一致性"},
+        {"code": "operation_consistency", "name": "手术名称与术式一致性"},
+        {"code": "diagnosis_operation_match", "name": "诊断与手术匹配性"},
+        {"code": "timeline_consistency", "name": "手术日期与病程时间逻辑"}
+      ],
+      "dify": {
+        "template": "legacy_v5",
+        "gate": "unified",
+        "evidence_source_a": "frontpage",
+        "evidence_source_b": "postop_first_progress",
+        "guard_node": "1784000000201",
+        "guard_max_chars": 11000,
+        "analysis_node": "17774489115730",
+        "final_json_node": "1777450747162",
+        "checker_node": "1784000000211",
+        "ifelse_node": "1784000000212",
+        "repair_node": "1784000000213"
+      }
+    },
+    {
+      "code": "admission_vs_first_progress",
+      "name": "入院记录与首次病程核查",
+      "lifecycle": "active",
+      "mr_type": "入院与首次病程核查",
+      "mr_type_aliases": [],
+      "builder": "admission_first_progress",
+      "medium_closure_hours": 72,
+      "evidence_labels": {"a": "入院记录", "b": "首次病程记录"},
+      "allowed_safety_categories": ["patient_identity", "allergy_medication", "wrong_site_or_side", "critical_diagnosis_basis"],
+      "source_rules": {
+        "required_source_groups": [],
+        "optional_sources": [],
+        "optional_source_dims": {}
+      },
+      "dimensions": [
+        {"code": "chief_complaint", "name": "主诉一致性"},
+        {"code": "history_of_present_illness", "name": "现病史一致性"},
+        {"code": "past_history", "name": "既往史与过敏史一致性"},
+        {"code": "physical_examination", "name": "体格检查一致性"},
+        {"code": "auxiliary_examination", "name": "辅助检查一致性"},
+        {"code": "initial_diagnosis", "name": "初步诊断一致性"},
+        {"code": "diagnosis_consistency", "name": "诊断依据一致性"},
+        {"code": "treatment_plan", "name": "诊疗计划一致性"},
+        {"code": "timeline_consistency", "name": "时间逻辑一致性"},
+        {"code": "text_quality", "name": "文书规范与拷贝质量"}
+      ],
+      "dify": {
+        "template": "legacy_v5",
+        "gate": "admission_cdb",
+        "evidence_source_a": "admission_record",
+        "evidence_source_b": "first_progress",
+        "guard_node": "1784000000203",
+        "guard_max_chars": 11000,
+        "analysis_node": "1781274793096",
+        "final_json_node": "17813464293260",
+        "analysis_max_tokens": 4200,
+        "convert_max_tokens": 6000,
+        "checker_node": "1784000000241",
+        "ifelse_node": "1784000000242",
+        "repair_node": "1784000000243",
+        "agg_node": "1784000000244",
+        "gate_node": "1783000000105"
+      }
+    },
+    {
+      "code": "surgery_chain",
+      "name": "围手术期文书链核查",
+      "lifecycle": "active",
+      "mr_type": "围手术期核查",
+      "mr_type_aliases": [],
+      "builder": "surgery_chain",
+      "medium_closure_hours": 72,
+      "evidence_labels": {"a": "术前小结与手术记录", "b": "术后首次病程"},
+      "allowed_safety_categories": ["patient_identity", "wrong_site_or_side", "wrong_procedure_or_implant"],
+      "source_rules": {
+        "required_source_groups": [],
+        "optional_sources": [],
+        "optional_source_dims": {}
+      },
+      "dimensions": [
+        {"code": "patient_info_consistency", "name": "患者基本信息一致性"},
+        {"code": "timeline_consistency", "name": "围术期时间逻辑一致性"},
+        {"code": "preoperative_template_validity", "name": "术前小结与模板规范性"},
+        {"code": "diagnosis_consistency", "name": "术前术后诊断一致性"},
+        {"code": "operation_consistency", "name": "手术名称部位与侧别一致性"},
+        {"code": "anesthesia_material_step_consistency", "name": "麻醉方式材料与步骤一致性"},
+        {"code": "intraoperative_to_postoperative_consistency", "name": "术中所见与术后病程衔接"},
+        {"code": "postoperative_record_completeness", "name": "术后病程与处置完整性"},
+        {"code": "consent_subject_validity", "name": "知情同意与签字主体合规性"},
+        {"code": "text_quality", "name": "文书书写与拷贝质量"}
+      ],
+      "dify": {
+        "template": "legacy_v5",
+        "gate": "unified",
+        "evidence_source_a": "preop_and_operation_record",
+        "evidence_source_b": "postop_first_progress",
+        "guard_node": "1784000000202",
+        "guard_max_chars": 12000,
+        "analysis_node": "1781275566701",
+        "final_json_node": "1781275664826",
+        "convert_max_tokens": 4800,
+        "checker_node": "1784000000221",
+        "ifelse_node": "1784000000222",
+        "repair_node": "1784000000223"
+      }
+    },
+    {
+      "code": "discharge_vs_frontpage",
+      "name": "首次病程与出院记录核查",
+      "lifecycle": "active",
+      "mr_type": "出院与首次病程核查",
+      "mr_type_aliases": ["出院与病案首页核查"],
+      "builder": "discharge_frontpage",
+      "medium_closure_hours": 72,
+      "evidence_labels": {"a": "首次病程记录", "b": "出院记录"},
+      "allowed_safety_categories": ["patient_identity", "allergy_medication", "wrong_site_or_side", "critical_diagnosis_basis"],
+      "source_rules": {
+        "required_source_groups": [["first_progress_record_present"], ["discharge_record_present"]],
+        "optional_sources": [],
+        "optional_source_dims": {}
+      },
+      "dimensions": [
+        {"code": "patient_info_consistency", "name": "患者基本信息一致性"},
+        {"code": "chief_complaint_consistency", "name": "主诉一致性"},
+        {"code": "admission_diagnosis_consistency", "name": "入院诊断一致性"},
+        {"code": "diagnosis_backfill_validity", "name": "诊断修正与回填合理性"},
+        {"code": "new_discharge_diagnosis_evidence", "name": "出院新增诊断依据完整性"},
+        {"code": "treatment_course_completeness", "name": "诊疗经过完整性与一致性"},
+        {"code": "discharge_advice_consistency", "name": "出院医嘱与带药一致性"},
+        {"code": "discharge_condition_consistency", "name": "出院情况描述一致性"},
+        {"code": "text_quality", "name": "文书规范与拷贝质量"}
+      ],
+      "dify": {
+        "template": "legacy_v5",
+        "gate": "unified",
+        "evidence_source_a": "first_progress",
+        "evidence_source_b": "discharge_record",
+        "guard_node": "1784000000204",
+        "guard_max_chars": 11000,
+        "analysis_node": "1781275846865",
+        "final_json_node": "1781275923779",
+        "convert_max_tokens": 4800,
+        "checker_node": "1784000000231",
+        "ifelse_node": "1784000000232",
+        "repair_node": "1784000000233"
+      }
+    },
+    {
+      "code": "orders_vs_progress_nursing",
+      "name": "医嘱与病程及护理核查",
+      "lifecycle": "pilot",
+      "mr_type": "医嘱与病程及护理核查",
+      "mr_type_aliases": [],
+      "builder": "orders_progress_nursing",
+      "medium_closure_hours": 48,
+      "evidence_labels": {"a": "HIS 有效医嘱", "b": "病程 / 护理 / 过敏史"},
+      "allowed_safety_categories": ["allergy_medication", "high_alert_drug_conflict", "life_support_or_critical_order_conflict"],
+      "source_rules": {
+        "required_source_groups": [["orders_present"], ["progress_record_present", "nursing_record_present"]],
+        "optional_sources": ["discharge", "discharge_record"],
+        "optional_source_dims": {
+          "discharge_present": {
+            "dimension": "discharge_medication_consistency",
+            "issue_summary": "患者当前在院或未提供出院记录，本维度暂不评价",
+            "recommendation": "待患者出院终末质控时核查出院带药一致性"
+          },
+          "nursing_record_present": {
+            "dimension": "nursing_order_execution_consistency",
+            "issue_summary": "暂缺对应时段护理记录，护理执行维度暂不评价",
+            "recommendation": "待补充护理记录后再行核对"
+          }
+        }
+      },
+      "dimensions": [
+        {"code": "allergy_order_safety", "name": "过敏史与用药医嘱安全"},
+        {"code": "critical_order_documentation", "name": "危重/抢救/输血医嘱与病程"},
+        {"code": "medication_progress_consistency", "name": "重点用药医嘱与病程计划"},
+        {"code": "nursing_order_execution_consistency", "name": "护理/监测/膳食医嘱与护理执行"},
+        {"code": "discharge_medication_consistency", "name": "出院带药与出院记录"},
+        {"code": "order_timeline_consistency", "name": "医嘱与文书时间逻辑"}
+      ],
+      "dify": {
+        "template": "standard_direct_json",
+        "gate": "unified",
+        "evidence_source_a": "his_orders",
+        "evidence_source_b": "progress_or_nursing",
+        "node_id_prefix": "17840000003",
+        "prefilter_code": "code/orders_prefilter.js",
+        "analysis_prompt": "prompts/orders_vs_progress_nursing.analysis.md",
+        "analysis_title": "医嘱关联一致性核查（直出JSON）",
+        "temperature": 0.05,
+        "max_tokens": 3800
+      }
+    }
+  ]
+}

@@ -22,7 +22,7 @@ test('真实隔离环境登录、12科室、患者质控和水印', async ({ pag
   const departmentPayload = await departments.json()
   expect(Array.isArray(departmentPayload) ? departmentPayload : departmentPayload.items).toHaveLength(12)
 
-  await page.goto('/ui-next/quality/patients')
+  await page.goto('./#/quality/patients')
   await expect(page.locator('.synthetic-banner')).toBeVisible()
   await expect(page.locator('#main-content').getByText('患者质控').first()).toBeVisible()
   await expect.poll(async () => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 2)).toBe(true)

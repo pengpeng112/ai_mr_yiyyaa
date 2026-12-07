@@ -237,7 +237,10 @@ async function save(): Promise<void> {
   }
   try {
     await ElMessageBox.confirm(
-      '确认保存质控规则？密钥字段留空将保留旧密文；builder 输出仍须为 mr_text。',
+      '确认保存质控规则？密钥字段留空将保留旧密文；builder 输出仍须为 mr_text。'
+      + '可选取数构建器：admission_first_progress / discharge_frontpage / surgery_chain / '
+      + 'legacy_progress_nursing / lab_exam_structured_progress_nursing / frontpage_surgery_first_progress / '
+      + 'orders_progress_nursing（第 7 类医嘱与病程及护理结构化降噪）。',
       '请确认', { type: 'warning' },
     )
   } catch {
