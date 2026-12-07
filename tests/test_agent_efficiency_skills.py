@@ -1,6 +1,10 @@
-"""R1 静态契约测试：043 沉淀的 3 个 Skill 的存在性、frontmatter、触发词与红线指针。
+"""R1 静态契约测试：043 沉淀 Skill 的存在性、frontmatter、触发词与红线指针。
 
 只做静态断言（043 §4 R1：仅静态测试，不 subprocess 调脚本）。
+
+退役背景：`med-audit-gates` 与 `med-audit-oneshot-delivery` 两项流程重复 Skill 已于
+2026-12-07 经 18 组双盲消融确认 0 读取后退役移入回收站，相应契约与测试同步移除，
+仅保留 `med-audit-demo-stack`。
 """
 from __future__ import annotations
 
@@ -12,14 +16,6 @@ SKILLS_DIR = ROOT / ".agents" / "skills"
 
 # name -> (description 必须包含的触发词, 正文必须引用的红线节名)
 SKILL_CONTRACTS = {
-    "med-audit-gates": (
-        ["门禁", "回归", "交付前", "全绿"],
-        ["Commands", "Regression-Sensitive Behavior"],
-    ),
-    "med-audit-oneshot-delivery": (
-        ["一次性执行", "PROMPT-", "作业书", "交付报告"],
-        ["会话启动与统一修改记录", "git 提交规范"],
-    ),
     "med-audit-demo-stack": (
         ["demo", "隔离", "规则中心", "sidecar"],
         ["Prearchive Service", "隐私红线"],
@@ -47,7 +43,7 @@ def _read_skill(name: str) -> tuple[dict[str, str], str]:
     return _parse_frontmatter(text), text
 
 
-def test_three_skill_files_exist_with_frontmatter():
+def test_efficiency_skill_files_exist_with_frontmatter():
     for name in SKILL_CONTRACTS:
         fields, _ = _read_skill(name)
         assert fields.get("name") == name, f"{name}: frontmatter name 不匹配"
@@ -68,24 +64,6 @@ def test_skill_bodies_reference_redline_sections():
         assert "红线引用" in body, f"{name}: 缺红线引用节"
         for ref in redline_refs:
             assert ref in body, f"{name}: 红线引用缺「{ref}」"
-
-
-def test_gates_skill_points_to_run_gates_entry_and_anchor():
-    _, body = _read_skill("med-audit-gates")
-    assert "scripts/run_gates_20260906.py" in body
-    assert "--quick" in body and "--full" in body
-    assert "gate_anchors.json" in body
-    # 失败处置要点：禁止跳过单项 + 以脚本表为准
-    assert "禁止跳过单项" in body
-    assert "Markdown 门禁表" in body
-
-
-def test_oneshot_skill_covers_delivery_flow():
-    _, body = _read_skill("med-audit-oneshot-delivery")
-    assert "review/exec-log.md" in body
-    assert "042" in body  # 交付报告结构模板指针
-    assert "01_统一修改记录.md" in body
-    assert "升级出口" in body
 
 
 def test_demo_stack_skill_covers_ports_and_known_exemptions():

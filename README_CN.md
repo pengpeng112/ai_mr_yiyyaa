@@ -17,7 +17,7 @@ Python 3.11 + FastAPI + Vue 3（UI-Next）全栈病历质控平台，涵盖四�
 - **文档总索引（编号/状态/归档）**：[docs/INDEX.md](docs/INDEX.md)
 - **独立工作区总交接与接口地图**：[docs/ACTIVE/063_PROJECT_HANDOVER_AND_JHEMR_INTEGRATION_MAP_20261119.md](docs/ACTIVE/063_PROJECT_HANDOVER_AND_JHEMR_INTEGRATION_MAP_20261119.md)
 - **系统历史升级演进总览**：[docs/reference/124_SYSTEM_EVOLUTION_HISTORY.md](docs/reference/124_SYSTEM_EVOLUTION_HISTORY.md)
-- **代码目录索引与协作指南**：[120 目录索引](docs/reference/120_REPO_DIRECTORY_INDEX_20261012.md)、[119 多 AI 协作指南](docs/reference/119_MULTI_AI_COLLABORATION_GUIDE.md)
+- **多 AI 协作指南**：[119 多 AI 协作指南](docs/reference/119_MULTI_AI_COLLABORATION_GUIDE.md)
 - **部署与运维手册**：[DEPLOY.md](DEPLOY.md)（架构与可执行约束由代码及 `tests/test_architecture_invariants.py` 直接守护）
 
 ---

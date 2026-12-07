@@ -30,16 +30,8 @@ description: >-
    - `216` Oracle `HIS.ORDERS` 实证锚：89 列、自带索引 `PK_ORDERS(PATIENT_ID,VISIT_ID,ORDER_NO,ORDER_SUB_NO)` 与 `IND_1_ORDERS(START_DATE_TIME)`；有效状态 `ORDER_STATUS IN ('2','3','6')`（排除 `4/5/8`）；`ORDER_CLASS` 实证 `A` 西药（前 4 名为氯化钠溶媒需滤）、`AA` 备血/嘱托、`X` 输血、`H` 护理、`I` 膳食、`F` 手术抢救、`E`/`Z` 须白名单、`C`/`D` 剔除；
    - `84` 线上巡检锚：单 worker 下测 `/api/stats/*` 耗时须避开 `timeliness_scan` 并发窗口；`docker commit` 后未重启的在跑容器 `docker inspect .Image` 显示启动前旧 SHA 属正常。
 
-## 3. 审查他方交付物的 9 项必查清单
-1. **无损编辑契约**：表单抽屉保存时是否会洗丢未接管的 JSON 字段（`rawExtras`）？是否有真实种子 `diff === []` 往返单测？
-2. **查询与锁安全**：是否存在大视图 `OR` 双列批查慢 SQL？CLI / 后台任务被杀后是否会残留调度锁？异常分支是否 100% 归还数据库连接？
-3. **部署完整性**：部署脚本推送文件清单是否漏拷依赖的后端路由/服务文件**及非 `.py` 运行期数据资产（如 `app/services/qc_audit_catalog.json`）**？是否清理了 `__pycache__` 并 `docker commit` 固化镜像？
-4. **认证与安全头**：写请求是否兼容 `security_middleware.py` 的 `X-Requested-With` CSRF 校验？H5 是否严格零内联 `<script>` 且状态使用 `Vue.reactive(state)`？权限未加载时是否 fail-closed？
-5. **医务端界面体验**：所有输入框是否有固定中文标签（而非仅靠 `placeholder`）？是否消除了英文状态码/`high-medium-low`/`NULL`/`BFF`/裸 `JSON.stringify`？操作列按钮是否过多挤压？
-6. **生产 SQL 实表与分组契约实证**：新增 Oracle SQL 质控源凡使用 `{dept_filter}` 或参与双模式调度注入，主表别名 `a` 必须为 `jhemr.v_qybr a`（否则展开 `a."所在科室编码"`/`a."出院日期"` 必报 `ORA-00904`），且 SELECT 列必须输出 `normalize_source_record` 强校验的 `patient_id` + `visit_number`（防 100% 静默丢包）。
-7. **对账与状态流转权威匹配校验**：时效历史对账/补跑逻辑转终态时，必须按事件对应 `TLRuleVersion.target_json` 调用 `app.timeliness.engine.matchers.find_completion()` 精确匹配目标文书，严禁以“该住院次存在任意已签文书”宽口径结案（防把《入院记录》误判为已完成《出院记录》/查房）。
-8. **业务有效集与角色写权限双查**：新增查询 `MED_PUSH_LOG` 的接口除 `defer(4 CLOB)` 外，必须核查是否套用 `apply_current_result_filter()`（剔除 `superseded_by` 与 `contract_valid=0`）并兼容 `discharge_dept`；新增闭环/写端点严禁仅拦截 `his_virtual` 而放行 `timeliness_reader` 等只读角色，须查显式写权限集合。
-9. **跨端契约字面量与嵌套配置键对照**：端到端核对前端传参/DOM ID 与后端/模板字面量（如 H5 排序枚举 `oldest` vs `overdue`、PC 卡片锚点 `issue-card-${key}`、配置嵌套键 `channel["config"]["url"]` 而非顶层 `url`），避免各端独立 mock 全绿却真实联动 400/失效。
+## 3. 审查他方交付物的核心核验
+- 架构/Oracle/V_QYBR/导出审计/CSP/Dify 零漂移/CSRF/rawExtras 等机械约束由 `tests/test_architecture_invariants.py` 与现有单测自动守护；人工走查聚焦：① 生产 SQL 实表与分组契约；② 时效对账调用 `find_completion()` 精确匹配目标文书；③ `MED_PUSH_LOG` 套用 `apply_current_result_filter()` 与显式写权限；④ 跨端契约字面量与部署资产完整（含 `qc_audit_catalog.json`、`__pycache__` 清理与 `docker commit`）。
 
 ## 4. 给其他执行 AI 生成「防呆任务书提示词」的标准结构
 当用户要求生成提示词交给其他 AI 执行时，提示词必须具体到文件路径、字段名与验收动作，包含以下 5 段：

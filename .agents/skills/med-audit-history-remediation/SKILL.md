@@ -36,7 +36,6 @@ description: 安全核查 Med-Audit 历史高危质控结果，并通过脱敏�
 - `AGENTS.md`
 - `docs/INDEX.md`
 - `docs/reference/101_FEATURE_BASELINE.md`
-- `docs/skills/med-audit-codex.md`
 - `docs/ACTIVE/024_HIGH_RISK_SEVERITY_REMEDIATION_HANDOVER_20260817.md`、`docs/ACTIVE/025_SPLIT_QC_AND_121_EXCEL_INDEPENDENT_REVIEW_HANDOVER_20260817.md` 及 `docs/ACTIVE/063_PROJECT_HANDOVER_AND_JHEMR_INTEGRATION_MAP_20261119.md`（历史高危红线、121 核查复核与生产现状，避免无边界扫描）
 - 本技能的 [数据库整改契约](references/database-remediation-contract.md)
 - 本技能的 [服务器与数据库操作手册](references/connection-runbook.md)

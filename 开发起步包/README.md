@@ -1,6 +1,6 @@
 # Med-Audit 多 AI 会话启动卡与资产地图
 
-> 从 `ai_mrzk` 根目录打开工作区。规则看 [AGENTS.md](../AGENTS.md)，任务状态看 [协作任务板](02_协作任务板.md) 和 [文档索引](../docs/INDEX.md)，模块位置看 [120 目录索引](../docs/reference/120_REPO_DIRECTORY_INDEX_20261012.md)。
+> 从 `ai_mrzk` 根目录打开工作区。规则看 [AGENTS.md](../AGENTS.md)，任务状态看 [协作任务板](02_协作任务板.md) 和 [文档索引](../docs/INDEX.md)。
 
 ---
 
@@ -25,7 +25,7 @@
 | **病历时效质控上线收尾与危急值对接** | [062 执行指针](../docs/ACTIVE/062_TIMELINESS_QC_EXECUTION_POINTER_20261110.md)、[05 设计指针](05_病历时效质控设计指针.md)、[121 危急值契约](../docs/reference/121_CRITICAL_VALUE_WEBHOOK_AND_JHEMR_INTEGRATION_CONTRACT_20261114.md) | 线上影子运行中，写闸全关；D8（`CHIEF_FIRST_ROUND` 禁锁）有效；危急值待厂商联调 |
 | **JHEMR 客户端 `FILEVERIFY` 177 写入** | [056 目标库勘误交接](../docs/ACTIVE/056_JHEMR_FILEVERIFY_TARGET_DB_CORRECTION_HANDOVER_20260924.md) §6 | 177 v4 候选包就绪（旧 179 路径永久冻结）；待用户在 177 明确写入批准 |
 | **历史高危降噪红线与人工待裁定清单** | [024](../docs/ACTIVE/024_HIGH_RISK_SEVERITY_REMEDIATION_HANDOVER_20260817.md)、[025](../docs/ACTIVE/025_SPLIT_QC_AND_121_EXCEL_INDEPENDENT_REVIEW_HANDOVER_20260817.md)、[061](../docs/ACTIVE/061_CURRENT_MD_MANUAL_REVIEW_AND_UNFINISHED_WORK_20261006.md) §十 | 保留临床红线与少量待裁定项（AUD-A4 等）；专项整改须遵循 `.agents/skills/med-audit-history-remediation` |
-| **全绿门禁与隔离演示编排** | `.agents/skills/med-audit-gates/SKILL.md`、`.agents/skills/med-audit-demo-stack/SKILL.md` | 唯一聚合入口 `scripts/run_gates_20260906.py`，锚文件 `docs/reference/gate_anchors.json` |
+| **全绿门禁与隔离演示编排** | `AGENTS.md §4`、`.agents/skills/med-audit-demo-stack/SKILL.md` | 唯一聚合入口 `scripts/run_gates_20260906.py`，锚文件 `docs/reference/gate_anchors.json` |
 
 > 已完结的历史计划（`001`–`060` 大部分及历史 PROMPT）均已原字节分类归档至 `docs/archive/`，演进全貌见 [124 系统升级编年史](../docs/reference/124_SYSTEM_EVOLUTION_HISTORY.md)。历史 PROMPT 与旧批准均不构成当前授权。
 
@@ -36,7 +36,7 @@
 | 类别 | 目录 / 文件 | 管理边界 |
 | :--- | :--- | :--- |
 | **启动与协作** | `AGENTS.md`、`CLAUDE.md`、`README_CN.md`、`开发起步包/` | 规则唯一来源为 `AGENTS.md`，各入口不复制红线；`01` 记修改事实（按里程碑封卷），`02` 仅留活跃与近 5 条任务 |
-| **现役文档与契约** | `docs/INDEX.md`、`docs/ACTIVE/`（仅留真现役）、`docs/reference/`、`docs/skills/` | 变更任意 `docs/**/*.md` 同步更新 `INDEX.md` 并跑 `check_documentation_20261002.py` |
+| **现役文档与契约** | `docs/INDEX.md`、`docs/ACTIVE/`（仅留真现役）、`docs/reference/` | 变更任意 `docs/**/*.md` 同步更新 `INDEX.md` 并跑 `check_documentation_20261002.py` |
 | **历史见证档案** | `docs/archive/` | 分阶段原字节保存历史计划/报告/台账/PROMPT，仅追溯不作现行依据 |
 | **主服务与测试** | `app/`（含 `app/timeliness/`）、`tests/` | 路由仅在 `app/main.py` 注册；单测不连生产库 |
 | **独立预归档服务** | `prearchive_service/` | 物理零 `import app.*`；保留 `rules/*.json.bak`（单测校验哈希） |

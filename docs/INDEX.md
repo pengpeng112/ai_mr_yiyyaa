@@ -23,9 +23,9 @@
 | **系统历史升级需求与架构演进总览** | [124 系统历史升级演进总览](reference/124_SYSTEM_EVOLUTION_HISTORY.md) | 2026-04 ~ 2026-11 六阶段编年史与历史资产索引；快速了解系统如何演进至当前形态 |
 | **病历时效质控上线收尾与危急值契约** | [062 时效执行指针](ACTIVE/062_TIMELINESS_QC_EXECUTION_POINTER_20261110.md)、[121 危急值契约](reference/121_CRITICAL_VALUE_WEBHOOK_AND_JHEMR_INTEGRATION_CONTRACT_20261114.md)、[122 企微代理规范](reference/122_MOBILE_TIMELINESS_WECOM_PROXY_ONBOARDING_20261117.md) | 线上影子运行且写闸全关；D8（`CHIEF_FIRST_ROUND` 禁锁）有效；企微联调见 `开发起步包/PROMPT-20261117_*` |
 | **归档前形式预检影子激活与 FILEVERIFY 177** | [123 预检影子激活 Runbook](reference/123_PREARCHIVE_SHADOW_AND_PAPERLESS_PUSH_RUNBOOK_20261119.md)、[056 FILEVERIFY 交接](ACTIVE/056_JHEMR_FILEVERIFY_TARGET_DB_CORRECTION_HANDOVER_20260924.md) | 123 为 WP-10 预检影子上线操作手册；056 §6 为 177 v4 候选包（旧 179 路径永久冻结） |
-| **多 AI 启动、代码定位与协作方法** | [启动卡](../开发起步包/README.md)、[任务板](../开发起步包/02_协作任务板.md)、[119 协作指南](reference/119_MULTI_AI_COLLABORATION_GUIDE.md)、[120 目录索引](reference/120_REPO_DIRECTORY_INDEX_20261012.md) | 任务板管当前会话分工，01 管修改事实，120 管代码位置，本 INDEX 管文档状态 |
+| **多 AI 启动、代码定位与协作方法** | [启动卡](../开发起步包/README.md)、[任务板](../开发起步包/02_协作任务板.md)、[119 协作指南](reference/119_MULTI_AI_COLLABORATION_GUIDE.md) | 任务板管当前会话分工，01 管修改事实，本 INDEX 管文档状态 |
 | **查找程序和 SQL，保存任务产物** | [00 协作规则 §3](../开发起步包/00_AI协作规则.md#3-资产落位规则散文件治理) | `scripts/` 放运维程序，`docs/sql/` 放独立查询，`scripts/sql/` 放新变更 SQL，`prearchive_service/sql/` 放预检服务专用 SQL。临时任务与证据见 00 §3.2 |
-| **功能基线、数据/Dify 契约与门禁锚** | [101 功能基线](reference/101_FEATURE_BASELINE.md)、[102 数据与 Dify 契约](reference/102_DATA_AND_DIFY_CONTRACTS.md)、[103 中继契约](reference/103_RELAY_AND_MOBILE_CONTRACT.md)、[med-audit-codex](skills/med-audit-codex.md)、109–115 | 门禁锚唯一机器源为 `reference/gate_anchors.json`；正式门禁见 `.agents/skills/med-audit-gates/SKILL.md` |
+| **功能基线、数据/Dify 契约与门禁锚** | [101 功能基线](reference/101_FEATURE_BASELINE.md)、[102 数据与 Dify 契约](reference/102_DATA_AND_DIFY_CONTRACTS.md)、[103 中继契约](reference/103_RELAY_AND_MOBILE_CONTRACT.md)、109–115 | 门禁锚唯一机器源为 `reference/gate_anchors.json`；正式门禁见 `AGENTS.md` §4 与 `scripts/run_gates_20260906.py` |
 | **高危降噪红线、历史整改与人工待裁定项** | [024 高危整改交接](ACTIVE/024_HIGH_RISK_SEVERITY_REMEDIATION_HANDOVER_20260817.md)、[025 121 复核](ACTIVE/025_SPLIT_QC_AND_121_EXCEL_INDEPENDENT_REVIEW_HANDOVER_20260817.md)、[061 未闭环复核清单](ACTIVE/061_CURRENT_MD_MANUAL_REVIEW_AND_UNFINISHED_WORK_20261006.md) | 保留历史高危不授权清单与临床边界；专项整改遵循 `.agents/skills/med-audit-history-remediation` |
 | **部署与归档地图** | [DEPLOY](../DEPLOY.md)、[归档总说明](archive/README.md) | 根目录说明登记为 `901`–`906`（原过时 `ARCHITECTURE.md`/`CODE_STYLE.md` 已清理）；已完成历史计划分阶段原字节封存于 `archive/` |
 
@@ -48,7 +48,6 @@
 | 102 | `reference/102_DATA_AND_DIFY_CONTRACTS.md` | 现役契约 | 数据源字段、维度、Dify 输入输出与 `extra_json` 契约。 |
 | 103 | `reference/103_RELAY_AND_MOBILE_CONTRACT.md` | 现役契约 | 告警中继、H5、token、反馈与路由约定。 |
 | 104 | `reference/104_PORT_AND_ROUTE_MAPPING.md` | 现役参考（部署变动后复核） | 网络端口与代理映射说明。 |
-| 105 | `skills/med-audit-codex.md` | 待随 `AGENTS.md` 替换后清理 | 推送、日志、调度、Oracle、Dify 与 prearchive 防回归卡（原 107/108 `prompts/v2_*.md` 已清理）。 |
 | 109 | `reference/109_DIFY_PROMPT_FINAL_IMPLEMENTATION_PLAN.md` | 现役（后端已落地，待 Dify 灰度） | 六类 Dify 提示词统一实施入口与高危硬门槛口径。 |
 | 110 | `reference/110_DIFY_PROMPT_ADMISSION_VS_FIRST_PROGRESS.md` | 现役提示词契约 | 入院记录 vs 首次病程两节点完整提示词。 |
 | 111 | `reference/111_DIFY_PROMPT_DISCHARGE_VS_FIRST_PROGRESS.md` | 现役提示词契约 | 首次病程 vs 出院记录两节点完整提示词（保持生产 code `discharge_vs_frontpage`）。 |
@@ -59,7 +58,6 @@
 | 117 | `reference/wp0_frontend_baseline_fixtures/README.md` | 现役基线夹具 | UI-Next WP0 基线矩阵、角色菜单与脱敏 API fixture。 |
 | 118 | `remediation/MOCK-20260813_需要修改回去的说明.md` | 现役参考（代码 13 处引用） | 历史演示 MOCK 热更回退说明清单。 |
 | 119 | `reference/119_MULTI_AI_COLLABORATION_GUIDE.md` | 现役指南（2026-12-02 更新） | Codex、ZCode、Antigravity 共用规则入口，含其他客户端的启动指令、交接模板与程序、SQL、临时文件落位。 |
-| 120 | `reference/120_REPO_DIRECTORY_INDEX_20261012.md` | 现役索引（2026-11-21 附注） | 仓库代码目录、路由/服务分组与前端/预检边界速查。 |
 | 121 | `reference/121_CRITICAL_VALUE_WEBHOOK_AND_JHEMR_INTEGRATION_CONTRACT_20261114.md` | 现役契约（待厂商联调） | 危急值 Webhook 接数 + 6h 时效接线 + 177 `jhcdr`/`jhcriticalvalues_msg` 双路临床引用契约。 |
 | 122 | `reference/122_MOBILE_TIMELINESS_WECOM_PROXY_ONBOARDING_20261117.md` | 现役契约 | 企微手机端 H5 外网前置机代理、OAuth 直签发与 5 前缀最小暴露面规范。 |
 | 123 | `reference/123_PREARCHIVE_SHADOW_AND_PAPERLESS_PUSH_RUNBOOK_20261119.md` | 现役操作手册 | 归档前核查影子激活 6 步、CDMS 金标准回测与无纸化推送对接 Runbook（WP-10 审批执行）。 |
@@ -133,7 +131,7 @@
 | 060 | `archive/completed-plans-phase4-audit-202610/060_POST_IMPROVEMENT_FRONTEND_BACKEND_AND_QC_ACCURACY_TEST_PLAN_20261002.md` | 已归档（2026-11-21） | Phase 4 79 场景与 64 条准确性挑战测试计划（承接 `061`）。 |
 | 064 | `archive/completed-plans-phase6-202611/064_FULLSTACK_OPTIMIZATION_MASTER_PLAN_20261119.md` | 已归档（2026-12-07） | Phase 6 全栈性能优化与 UI/UX 全面升级总计划（2026-11-24 完成 3 日观察验收，承接 `065`）。 |
 | 066 | `archive/completed-plans-phase6-202611/066_FULL_SYSTEM_QA_AND_DATA_ACCURACY_AUDIT_PLAN_20261126.md` | 已归档（2026-12-07） | Phase 6 全系统功能测试与三影子抽查总计划（完成 `066R`/`066R2` 整改上线，承接 `067`）。 |
-| 106 | `archive/retired-skills-20261121/med-audit-refactor-workflow.md` | 已退役归档（2026-11-21） | 早期改造流程卡，已被 `AGENTS.md` + `.agents/skills/med-audit-gates` 取代。 |
+| 106 | `archive/retired-skills-20261121/med-audit-refactor-workflow.md` | 已退役归档（2026-11-21） | 早期改造流程卡，已被 `AGENTS.md` + `scripts/run_gates_20260906.py` 取代。 |
 
 ## 历史功能状态摘要（2026-09~10 快照，最新生产现状见 063）
 
