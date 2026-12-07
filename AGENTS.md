@@ -2,6 +2,8 @@
 
 > **适用范围**：本仓库所有人类开发者与 AI 代理（ZCode / Codex / Claude / Antigravity 及各类模型）。本文件是全仓最高优先级约束，其他文档或 Skill 与本文件冲突时以本文件为准；文档与可执行代码冲突时以当前代码、配置模板及测试为准。
 
+> **工作区入口**：用 `ai_mrzk` 根目录打开项目。按 [开发起步包/README.md](开发起步包/README.md) 接手，程序、SQL、归档与临时文件按 [00_AI协作规则.md](开发起步包/00_AI协作规则.md) §3 落位。切换客户端或模型时沿用同一任务 ID。
+
 ---
 
 ## 1. 核心原则（第一性原理与奥卡姆剃刀）
@@ -78,18 +80,20 @@
   1. 视图不继承 Oracle Role 权限，ODS 重建 `HIS.*` 即触发 `ORA-04063`——所有查 `V_QYBR`/`V_CYBR` 的入口必须统一经 `app/services/oracle_patient_view_compat.py`（`HIS.*` 基表内联 SQL 降级 + 5 分钟熔断缓存），真实列名是 `"所在科室编码/名称"`、`"出院科室编码/名称"`、`"入院科室名称"`、`"患者ID"`、`"次数"`（**无** `"在院科室*"`、**无** `"床号"`）。
   2. 严禁拼上百对 `(患者ID=:p AND 次数=:v) OR ...` 导致 `UNION ALL` 视图全扫卡死；批量查询必须用单列 `患者ID IN (...)` 小批（≤50）+ 内存精确匹配，并在 `finally` 归还连接防 `ORA-24459`。
 - **Vastbase（EMR）铁律**：`cursor.description` 返回大写列名，必须先 `.lower()` 再构造字典；文书筛选按 `progress_template_name`（防混入知情同意书等非病程文档）；仅在配置显式指定时传 `sslmode`。
+- **Oracle 大对象（CLOB）与增量过渡红线**：`MED_PUSH_LOG` 含 4 个大 CLOB（`ai_result`/`request_json`/`response_json`/`mr_text`，总计 >7 GB），所有列表/统计/聚合查询必须 `defer()` 未用 CLOB 列，严禁对 `REQUEST_JSON` 做全表 `dbms_lob.instr` 扫描；高频列表/选项聚合须合并单 SQL `SUM(CASE)` 并配进程内 TTL 缓存；新增索引冗余列（如 `discharge_dept`）过渡期筛选须采用「新列匹配 OR（新列 IS NULL AND 旧逻辑）」防止历史行漏查。
 
 ### 5.3 Dify 推送、双模式调度、告警与导出守则
-- **Dify 契约**：builder 输出与本地存储统一用 `mr_text`；Dify 默认入参变量 `mr_txt` 仅在 `app/dify_pusher.py` 按 `workflow_input_variable` 映射且必须为字符串；`base_url` 仅存基地址（由 `normalize_dify_base_url()` 自动拼 `/workflows/run`）；审计类型 CRUD 统一走 `AuditTypeRegistry`。
-- **推送与调度双轨**：`/api/push/manual` 走并行 `BulkPushExecutor`（单条事务隔离，不污染整批），调度/重试走串行 `PushExecutor`，保持共享语义同步；保留 `pushed_flag`/`reviewed_flag`/`manual_override`/`skip_reason`（尤其 `unreviewed_pending`、`rectified_suppressed`）及 `/api/logs` 对历史 `NULL` 容错。
+- **Dify 契约与单一事实源**：builder 输出与本地存储统一用 `mr_text`；Dify 默认入参变量 `mr_txt` 仅在 `app/dify_pusher.py` 按 `workflow_input_variable` 映射且必须为字符串；`base_url` 仅存基地址（由 `normalize_dify_base_url()` 自动拼 `/workflows/run`）；生产 `config.json` 现役类型使用 `workflow_output_key="hcjg"`（模板为 `"aa"`），Dify End 节点须双键输出 `hcjg`/`aa` 保持兼容；全部质控类型的维度、高危 `safety_category`、双栏 `evidence_labels` 与 `source_rules` 以 `app/services/qc_audit_catalog.json` 为单一事实源（经 `prompts/dify/consistency/**` + `scripts/dify/build_consistency_workflow.py` 确定性编译，由 `tests/test_dify_consistency_workflow.py` 三端零漂移门禁守护，禁手改 `V6.yml`）；审计类型 CRUD 统一走 `AuditTypeRegistry`；新增 Oracle SQL 质控源使用 `{dept_filter}` 时须以 `jhemr.v_qybr a` 为主表并输出 `visit_number`；所有新增 `PushLog` 业务查询须统一套用 `apply_current_result_filter()`。
+- **推送与调度双轨**：`/api/push/manual` 走并行 `BulkPushExecutor`（单条事务隔离，不污染整批），调度/重试走串行 `PushExecutor`，保持共享语义同步；保留 `pushed_flag`/`reviewed_flag`/`manual_override`/`skip_reason`（尤其 `unreviewed_pending`、`rectified_suppressed`）及 `/api/logs` 对历史 `NULL` 容错；调度器遇 `ORA-12609` 等瞬时 Oracle 错误触发重试前必须先调用 `app.oracle_client.reset_oracle_pool()` 重建业务连接池。
 - **双模式调度**：`scheduler_daily.enabled` 或 `scheduler_discharge.enabled` 为真时启用双调度（忽略旧 `scheduler`），二者使用独立 DB 锁（`daily_push` / `discharge_push`）防互跳；保持 `discharge_effectiveness_warnings` 与 `/api/scheduler/status` 的 `diagnostics` 字段不回归。
 - **Relay 配置局部保存与导出审计**：`POST /api/config/relay-alert` 必须保持 `model_dump(exclude_unset=True)` 局部合并、保护非空 `base_url` 与已有 `secret_key_enc`（严禁改回整段覆盖）；所有新增导出接口必须调用 `record_export_audit()` 写入 `ExportAuditLog`。
 
 ### 5.4 病历时效质控（`app/timeliness/`）与预归档服务（`prearchive_service/`）
 - **病历时效红线**：`timeliness.jhemr_write.enabled` 与 `insert_monitor_enabled` 默认全关，`notify_mode` 默认 `LOG_ONLY`；**D8 禁锁红线**——`CHIEF_FIRST_ROUND`（`JH04.02.008`）严禁开启 `LOCK_EMR`（API 必须 400 硬拦截、前端禁用）；`jhemr_writer.py` 强制读写分离（专用写账号，禁复用 `aizk_user`）与双硬编码模板白名单。
+- **时效扫描脏写与口径红线**：`app/timeliness/scanner.py` 更新既有事件必须复用 `state.TERMINAL_STATUSES` 并对真实业务字段做脏检查（未变化及终态记录严禁刷写 `last_scan_at`/`updated_at`，`overdue_minutes` 按阈值节流），防止每 5 分钟数千行逐行 `UPDATE` 阻塞单 worker；`jhemr.pats_in_hospital` 存在已出院残留，查真正在院须联 `pat_visit` 加 `discharge_date_time IS NULL`，已出院超 7 天脱离扫描窗的历史 `OVERDUE` 事件须与当前在院预警区分并冻结 `overdue_minutes`，且对账转终态（`reconcile_stale_active_events`）必须按 `TLRuleVersion.target_json` 调用 `find_completion()` 精确匹配目标文书（严禁按“有无任意已签文书”宽口径结案）；「锁定次数/排名」统一以 `TLApproval`（JHEMR 解锁申请记录）为准（`TLEvent` 无 `lock_status`），`User` 表无 `emp_no`（全院同步员工 `username` 即 HIS 工号）。
 - **预归档物理隔离**：`prearchive_service/` 严格**零 `import app.*`**（主服务亦不得反向 import），主服务仅经 BFF 白名单 HTTP 或只读 JSON 交互；`sources.paperless` 仅作规则元数据不接入 `PatientContextBuilder.documents`；现行正式规则为 `example_rules.json`（16 条，v`2026.09.10-046-t3`，勿回退至旧 14 条表述，保留旧 `.bak` 文件以满足回归测试校验）。
 
 ### 5.5 UI-Next、企微 H5 与生产热更防撕裂守则
 - **UI-Next 前端三守则**：① `frontend/src/api/client.ts` 写请求恒带 `X-Requested-With: XMLHttpRequest` 对齐 `security_middleware.py` CSRF 校验；② 规则/配置可视化抽屉保存时透传 `rawExtras` 保持无损往返（须有真实种子 `diff === []` 单测守护）；③ 所有输入框配持久可见中文标签，面向医务人员全面中文化，长选项使用 `filterable` 下拉（禁平铺 >20 复选框），禁裸露英文枚举键或未折叠大块 `JSON.stringify`。
-- **企微 H5 守则**：严格 CSP（零内联 `<script>`、零 `on*=`），外置 JS 状态必须 `Vue.reactive(state)` 并先于 `APP.mount('#app')`，更新 JS 同步升级 HTML `?v=...` 缓存参数。
-- **生产容器热更防版本撕裂（Version Skew Guard）**：`10.10.8.84` 容器 `med-audit`（当前默认 `UI_DEFAULT_ENTRY=ui-next`，卷挂载 `./data`、`./config`、`./logs`，应用代码在镜像内）。获批局部热更前必须先比对本地 `app/` 与容器 `/app/app/` MD5 清单，先打回滚镜像 tag + tar 备份，复制 `.py` 后清 `__pycache__/` 并 `docker commit` 固化镜像；生产默认关闭 `/docs`（仅受控开 `ENABLE_API_DOCS=true`）。
+- **企微 H5 守则**：严格 CSP（零内联 `<script>`、零 `on*=`），外置 JS 状态必须 `Vue.reactive(state)` 并先于 `APP.mount('#app')`，更新 JS 同步升级 HTML `?v=...` 缓存参数；手机端新增只读/业务接口优先挂在 `/api/mobile/timeliness/*` 既有前缀下，复用 `:3000` Nginx 与外网前置机白名单（零改代理）；顶栏/胶囊/标签强制 `white-space: nowrap; flex-shrink: 0` 防窄屏折行。
+- **生产容器热更防版本撕裂（Version Skew Guard）**：`10.10.8.84` 容器 `med-audit`（当前默认 `UI_DEFAULT_ENTRY=ui-next`，卷挂载 `./data`、`./config`、`./logs`，应用代码在镜像内）。获批局部热更前必须先比对本地 `app/` 与容器 `/app/app/` MD5 清单（**含非 `.py` 运行期数据资产如 `app/services/qc_audit_catalog.json`**，并区分 Windows CRLF 与容器 LF 假差异），先打回滚镜像 tag + tar 备份，复制 `.py`/`.json` 后清 `__pycache__/` 并 `docker commit` 固化镜像；生产默认关闭 `/docs`（仅受控开 `ENABLE_API_DOCS=true`）。

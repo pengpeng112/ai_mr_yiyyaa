@@ -16,3 +16,4 @@
 - **Phase 3（2026-08 ~ 09）归档前预检、规则中心与治理**：[completed-plans-20261002](completed-plans-20261002/README.md)、[completed-plans-phase3-prearchive-202609](completed-plans-phase3-prearchive-202609/README.md)
 - **Phase 4（2026-10）偏差审计与测试计划**：[completed-plans-phase4-audit-202610](completed-plans-phase4-audit-202610/README.md)
 - **历史 PROMPT、台账封卷与退役技能**：`governance-20260925/`、`prompts-202610-202611/`、`changelog-202606-202610/`、`taskboard-202610-202611/`、`navigation-20260925/`、`retired-skills-20261121/`
+- **2026-12-02 任务板历史记录**：[taskboard-20261202](taskboard-20261202/README.md)，含 21 条原始记录。
