@@ -113,15 +113,19 @@ def _query_patient_dept_code(patient_id: str, visit_number: str = "") -> str:
     conn = None
     cur = None
     try:
+        from app.services.oracle_patient_view_compat import execute_with_view_compat
+
         conn = _get_oracle_connection_from_config()
         cur = conn.cursor()
         if visit_num:
-            cur.execute(
+            execute_with_view_compat(
+                cur,
                 "SELECT \"所在科室编码\" FROM JHEMR.V_QYBR WHERE \"患者ID\" = :1 AND \"次数\" = :2 AND ROWNUM = 1",
                 [patient_id, visit_num],
             )
         else:
-            cur.execute(
+            execute_with_view_compat(
+                cur,
                 "SELECT \"所在科室编码\" FROM JHEMR.V_QYBR WHERE \"患者ID\" = :1 AND ROWNUM = 1",
                 [patient_id],
             )

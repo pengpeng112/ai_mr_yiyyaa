@@ -797,9 +797,9 @@ def list_feedback(
         func.sum(case((QCFeedback.severity == "high", 1), else_=0)).label("high"),
         func.sum(case((QCFeedback.severity == "medium", 1), else_=0)).label("medium"),
         func.sum(case((QCFeedback.severity == "low", 1), else_=0)).label("low"),
-        func.sum(case((QCFeedback.is_viewed.is_(True), 1), else_=0)).label("viewed"),
-        func.sum(case((QCFeedback.rectification_clicked.is_(True), 1), else_=0)).label("rectification_clicked"),
-        func.sum(case((QCFeedback.suppress_ai_push.is_(True), 1), else_=0)).label("suppressed"),
+        func.sum(case((QCFeedback.is_viewed == True, 1), else_=0)).label("viewed"),
+        func.sum(case((QCFeedback.rectification_clicked == True, 1), else_=0)).label("rectification_clicked"),
+        func.sum(case((QCFeedback.suppress_ai_push == True, 1), else_=0)).label("suppressed"),
         func.sum(case((QCFeedback.status == "pending", 1), else_=0)).label("pending"),
         func.sum(case((QCFeedback.status == "acknowledged", 1), else_=0)).label("acknowledged"),
         func.sum(case((QCFeedback.status == "rectified", 1), else_=0)).label("rectified"),
@@ -849,9 +849,9 @@ def get_feedback_stats(
         func.sum(case((QCFeedback.severity == "high", 1), else_=0)).label("high"),
         func.sum(case((QCFeedback.severity == "medium", 1), else_=0)).label("medium"),
         func.sum(case((QCFeedback.severity == "low", 1), else_=0)).label("low"),
-        func.sum(case((QCFeedback.is_viewed.is_(True), 1), else_=0)).label("viewed"),
-        func.sum(case((QCFeedback.rectification_clicked.is_(True), 1), else_=0)).label("rectification_clicked"),
-        func.sum(case((QCFeedback.suppress_ai_push.is_(True), 1), else_=0)).label("suppressed"),
+        func.sum(case((QCFeedback.is_viewed == True, 1), else_=0)).label("viewed"),
+        func.sum(case((QCFeedback.rectification_clicked == True, 1), else_=0)).label("rectification_clicked"),
+        func.sum(case((QCFeedback.suppress_ai_push == True, 1), else_=0)).label("suppressed"),
         func.sum(case((QCFeedback.status == "pending", 1), else_=0)).label("pending"),
         func.sum(case((QCFeedback.status == "acknowledged", 1), else_=0)).label("acknowledged"),
         func.sum(case((QCFeedback.status == "rectified", 1), else_=0)).label("rectified"),
@@ -1267,7 +1267,7 @@ def create_feedback(
     if is_admin and request.assigned_to is not None:
         assigned_user = db.query(User).filter(
             User.id == request.assigned_to,
-            User.is_active.is_(True),
+            User.is_active == True,
             User.dept_id == resolved_dept_id,
         ).first()
         if not assigned_user:
